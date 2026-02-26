@@ -1,0 +1,13 @@
+# Python bytecode (Deadline creates these next to scripts)
+__pycache__/
+*.pyc
+
+# OS junk
+._*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor
+.vscode/
+*.swp

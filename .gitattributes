@@ -1,0 +1,15 @@
+# Store every file byte-for-byte: no line-ending conversion on Windows or Mac.
+# Deadline and After Effects get exactly the bytes that were tested.
+* -text
+
+# Still show readable diffs for code
+*.py    diff=python
+*.jsx   diff
+*.param diff
+*.options diff
+*.md    diff
+*.ps1   diff
+*.bat   diff
+
+*.ico binary
+*.pdf binary
