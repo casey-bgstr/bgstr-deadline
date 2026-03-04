@@ -16,11 +16,9 @@ var AED_modalOpen = false;
     var INI_FILENAME = "ae_deadline_submit.ini";
     var MAX_PRIORITY = 100;
 
-    // ── State — plain objects, no hidden UI elements ─────────
+    // ── State ────────────────────────────────────────────────
     var isConnected  = false;
-    var repoPath     = "";          // Deadline repository root
-    var workerNames  = [];          // worker names on selected pool
-    var workersCollapsed = false;
+    var repoPath     = "";
     var itemData     = [];
     var tempFolder   = "";
 
@@ -200,28 +198,15 @@ var AED_modalOpen = false;
             if (!listContains(pools, currentPool)) currentPool = pools.length > 0 ? pools[0] : "ae";
             if (!listContains(groups, currentGroup)) currentGroup = groups.length > 0 ? groups[0] : "none";
 
-            // Fetch workers for the selected pool
-            workerNames = fetchWorkers(currentPool);
-
             // Fetch repo path
             repoPath = trim(callDeadlineCommand("GetRepositoryRoot", true));
 
             isConnected = true;
-            return { ok: true, pools: pools.length, groups: groups.length, workers: workerNames.length };
+            return { ok: true, pools: pools.length, groups: groups.length };
         } catch (e) {
             isConnected = false;
             return { ok: false, error: e.message || e.toString() };
         }
-    }
-
-    function fetchWorkers(pool) {
-        try {
-            var args = (pool && pool !== "" && pool !== "none")
-                ? "-GetSlaveNames " + pool
-                : "-GetSlaveNames";
-            var raw = callDeadlineCommand(args);
-            return toLineArray(raw);
-        } catch (e) { return []; }
     }
 
     function listContains(arr, val) {
@@ -309,7 +294,6 @@ var AED_modalOpen = false;
         if (!isConnected) {
             setStatus("Connecting to Deadline\u2026", "running");
             var cr = connectToDeadline();
-            rebuildWorkersSection();
             relayout();
             if (!cr.ok) {
                 setStatus("Cannot connect to Deadline: " + (cr.error || "unknown"), "error");
@@ -499,16 +483,12 @@ var AED_modalOpen = false;
     var C_RUNNING = [0.4,  0.6,  1.0 ];
     var C_SUCCESS = [0.2,  0.8,  0.4 ];
     var C_ERROR   = [1.0,  0.3,  0.3 ];
-    var C_HDR     = [0.45, 0.45, 0.45];
-    var C_ROW     = [0.7,  0.7,  0.7 ];
     var C_DIM     = [0.4,  0.4,  0.4 ];
 
     // ── UI references ────────────────────────────────────────
     var stStatus, etJobName, etPriority, slPriority, stConnectNote;
     var queueList;
-    var pnlWorkers, workersBody;  // Workers section container refs
     var settings;
-    var MONO_FONT = null;
 
     // ── Status bar ───────────────────────────────────────────
 
@@ -533,45 +513,6 @@ var AED_modalOpen = false;
             li.subItems[1].text = d.compName;
             li.subItems[2].text = d.startFrame + "\u2013" + d.endFrame;
         }
-    }
-
-    // ── Workers section rebuild ──────────────────────────────
-    // Called after connect or collapse toggle.
-    // Clears and repopulates workersBody; updates section header.
-
-    function rebuildWorkersSection() {
-        if (!workersBody) return;
-
-        // Clear data rows
-        while (workersBody.children.length > 0) {
-            workersBody.remove(workersBody.children[0]);
-        }
-
-        if (workersCollapsed) {
-            try { workersBody.layout.layout(true); } catch(e) {}
-            return;
-        }
-
-        if (!isConnected) {
-            var stNA = workersBody.add("statictext", undefined, "  Connect to Deadline to see workers.");
-            stNA.alignment = ["fill", "top"];
-            if (MONO_FONT) stNA.graphics.font = MONO_FONT;
-            applyColor(stNA, C_DIM);
-        } else if (workerNames.length === 0) {
-            var stNone = workersBody.add("statictext", undefined, "  No workers found on pool '" + currentPool + "'.");
-            stNone.alignment = ["fill", "top"];
-            if (MONO_FONT) stNone.graphics.font = MONO_FONT;
-            applyColor(stNone, C_DIM);
-        } else {
-            for (var i = 0; i < workerNames.length; i++) {
-                var stW = workersBody.add("statictext", undefined, "  \u25CF  " + workerNames[i]);
-                stW.alignment = ["fill", "top"];
-                if (MONO_FONT) stW.graphics.font = MONO_FONT;
-                applyColor(stW, C_ROW);
-            }
-        }
-
-        try { workersBody.layout.layout(true); } catch(e) {}
     }
 
     // ── Settings dialog ──────────────────────────────────────
@@ -721,7 +662,7 @@ var AED_modalOpen = false;
 
             var res = connectToDeadline();
             if (res.ok) {
-                stConnDlg.text = "Connected (" + res.pools + " pools, " + res.groups + " groups, " + res.workers + " workers)";
+                stConnDlg.text = "Connected (" + res.pools + " pools, " + res.groups + " groups)";
                 applyColor(stConnDlg, C_SUCCESS);
                 stRepo.text = repoPath !== "" ? repoPath : "(unavailable)";
                 applyColor(stRepo, C_DIM);
@@ -740,13 +681,12 @@ var AED_modalOpen = false;
                 }
                 var pl = AED_global.pools  || [];
                 var gl = AED_global.groups || [];
-                resyncDD(dlgPool,    pl,            currentPool);
+                resyncDD(dlgPool,    pl,              currentPool);
                 resyncDD(dlgSecPool, [""].concat(pl), currentSecPool);
-                resyncDD(dlgGroup,   gl,            currentGroup);
+                resyncDD(dlgGroup,   gl,              currentGroup);
 
                 stConnectNote.text = "Deadline Connected";
                 applyColor(stConnectNote, C_SUCCESS);
-                rebuildWorkersSection();
                 relayout();
             } else {
                 stConnDlg.text = "Failed: " + (res.error || "unknown");
@@ -801,9 +741,6 @@ var AED_modalOpen = false;
         panel.spacing = 6;
         panel.margins = 10;
 
-        try { MONO_FONT = ScriptUI.newFont("Courier New", ScriptUI.FontStyle.REGULAR, 10); }
-        catch (e) { MONO_FONT = null; }
-
         // ── Toolbar ───────────────────────────────────────────
         var grpToolbar = panel.add("group");
         grpToolbar.orientation = "row"; grpToolbar.alignChildren = ["left","center"];
@@ -849,40 +786,6 @@ var AED_modalOpen = false;
         slPriority.alignment  = ["fill","center"];
         etPriority.onChange = function () { slPriority.value = clampInt(this.text, 0, MAX_PRIORITY); this.text = Math.round(slPriority.value) + ""; };
         slPriority.onChange = function () { etPriority.text  = Math.round(this.value) + ""; };
-
-        // ── Workers section ───────────────────────────────────
-        pnlWorkers = panel.add("panel", undefined, undefined);
-        pnlWorkers.orientation = "column"; pnlWorkers.alignChildren = ["fill","top"];
-        pnlWorkers.margins = 8; pnlWorkers.spacing = 2;
-        pnlWorkers.alignment = ["fill","top"];
-
-        // Collapsible header row
-        var grpWHdr = pnlWorkers.add("group");
-        grpWHdr.orientation = "row"; grpWHdr.alignChildren = ["left","center"];
-        grpWHdr.alignment   = ["fill","top"]; grpWHdr.spacing = 4;
-
-        var stWArrow = grpWHdr.add("statictext", undefined, workersCollapsed ? "\u25B8" : "\u25BE");
-        stWArrow.preferredSize = [14, 14];
-        if (MONO_FONT) stWArrow.graphics.font = MONO_FONT;
-        applyColor(stWArrow, C_HDR);
-
-        var stWHdr = grpWHdr.add("statictext", undefined, "Workers");
-        stWHdr.alignment = ["fill","center"];
-        applyColor(stWHdr, C_HDR);
-
-        function onWorkerToggle() {
-            workersCollapsed = !workersCollapsed;
-            stWArrow.text = workersCollapsed ? "\u25B8" : "\u25BE";
-            rebuildWorkersSection();
-            relayout();
-        }
-        stWArrow.addEventListener("mousedown", function(e) { if (e.button === 0) onWorkerToggle(); });
-        stWHdr.addEventListener( "mousedown", function(e) { if (e.button === 0) onWorkerToggle(); });
-
-        // Data rows container
-        workersBody = pnlWorkers.add("group");
-        workersBody.orientation = "column"; workersBody.alignChildren = ["fill","top"];
-        workersBody.alignment   = ["fill","top"]; workersBody.spacing = 1;
 
         // ── Render Queue section ──────────────────────────────
         var pnlQueue = panel.add("panel", undefined, "Render Queue");
@@ -951,9 +854,6 @@ var AED_modalOpen = false;
     itemData = collectQueueItems();
     refreshQueueList();
 
-    // Populate initial workers section placeholder before connecting
-    rebuildWorkersSection();
-
     // Auto-connect silently
     var cr = connectToDeadline();
     if (cr.ok) {
@@ -964,8 +864,6 @@ var AED_modalOpen = false;
         applyColor(stConnectNote, C_IDLE);
     }
 
-    // Rebuild workers section with results (or empty state)
-    rebuildWorkersSection();
     relayout();
 
     if (panel instanceof Window) panel.show();
