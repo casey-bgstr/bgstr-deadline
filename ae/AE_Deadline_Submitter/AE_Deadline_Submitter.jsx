@@ -526,6 +526,9 @@
 		}
 		if (app.project && app.project.file) jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
 		refreshQueueList(queueList.selection ? queueList.selection.index : undefined);
+		var now = new Date();
+		var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
+		lastUpdateLabel.text = 'Updated ' + (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
 	}
 
 	var queueList = queueP.add('listbox', undefined, undefined, {
@@ -562,10 +565,12 @@
 	};
 	queueList.onChange = function() {};
 
-	// Post-render + Reload row
+	// Post-render row
 	g = queueP.add('group'); g.alignment = ['fill','top']; g.alignChildren = ['left','center'];
 	g.add('statictext', undefined, 'Post-Render:').size = [80, 20];
 	var prDropdown = g.add('dropdownlist', undefined); prDropdown.size = [148, 20];
+	var lastUpdateLabel = g.add('statictext', undefined, ''); lastUpdateLabel.alignment = ['right','center'];
+	lastUpdateLabel.preferredSize = [120, 20];
 	var prOptions = ['None','ProRes 4444','ProRes 422 HQ','H.264'];
 	for (var i = 0; i < prOptions.length; i++) prDropdown.add('item', prOptions[i]);
 	prDropdown.selection = 0;
@@ -835,11 +840,10 @@
 	};
 
 	/*** AUTO-RELOAD QUEUE EVERY SECOND ***/
-	var reloadTaskId = app.scheduleTask("try { " +
-		"var p = this; " +
-		"if (p.__aeSubmitReload) p.__aeSubmitReload(); " +
-		"} catch(e) {}", 1000, true);
 	app.__aeSubmitReload = reloadQueue;
+	var reloadTaskId = app.scheduleTask(
+		"try { if (app.__aeSubmitReload) app.__aeSubmitReload(); } catch(e) {}",
+		1000, true);
 
 	// Clean up timer when panel closes
 	if (panel instanceof Window) {
