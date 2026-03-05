@@ -700,7 +700,7 @@
 			+ ("0"+now.getHours()).slice(-2) + ":"
 			+ ("0"+now.getMinutes()).slice(-2);
 		var batch   = replaceAll(pname, "%20", " ") + " (" + stamp + ")";
-		var submitScene = true;
+		var submitScene = false;
 
 		var aeVer = app.version.substring(0, app.version.indexOf('x'));
 		while (aeVer.indexOf('.') != aeVer.lastIndexOf('.')) aeVer = aeVer.substring(0, aeVer.lastIndexOf('.'));
