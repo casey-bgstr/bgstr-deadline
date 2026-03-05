@@ -507,6 +507,27 @@
 	var queueP = submitTab.add('panel', undefined, 'Render Queue');
 	queueP.alignChildren = ['fill', 'top']; queueP.spacing = 2;
 
+	// Reload queue items, preserving per-item mode/postRender overrides (matched by compName+rqIndex)
+	function reloadQueue() {
+		var oldSettings = {};
+		for (var i = 0; i < itemData.length; i++) {
+			var d = itemData[i];
+			var key = d.rqIndex + '|' + d.compName;
+			oldSettings[key] = { mode: d.mode, postRender: d.postRender };
+		}
+		itemData = collectQueueItems(Math.round(mmRow.slider.value));
+		for (var i = 0; i < itemData.length; i++) {
+			var d = itemData[i];
+			var key = d.rqIndex + '|' + d.compName;
+			if (oldSettings[key] != undefined) {
+				if (!d.isMovie) d.mode = oldSettings[key].mode;
+				d.postRender = oldSettings[key].postRender;
+			}
+		}
+		if (app.project && app.project.file) jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
+		refreshQueueList(queueList.selection ? queueList.selection.index : undefined);
+	}
+
 	var queueList = queueP.add('listbox', undefined, undefined, {
 		numberOfColumns: 6,
 		showHeaders:     true,
@@ -548,8 +569,6 @@
 	var prOptions = ['None','ProRes 4444','ProRes 422 HQ','H.264'];
 	for (var i = 0; i < prOptions.length; i++) prDropdown.add('item', prOptions[i]);
 	prDropdown.selection = 0;
-	var reloadBtn = g.add('button', undefined, 'Reload Queue'); reloadBtn.size = [100, 20];
-
 	function syncPostRender(val) {
 		for (var i = 0; i < itemData.length; i++)
 			if (!itemData[i].isMovie) itemData[i].postRender = val;
@@ -567,14 +586,6 @@
 		var val = prDropdown.selection ? prDropdown.selection.text : 'None';
 		syncPostRender(val);
 		refreshQueueList(queueList.selection ? queueList.selection.index : undefined);
-	};
-
-	reloadBtn.onClick = function() {
-		if (!isConnected) connectBtn.onClick();
-		itemData = collectQueueItems(Math.round(mmRow.slider.value));
-		syncPostRender(prDropdown.selection ? prDropdown.selection.text : 'None');
-		if (app.project && app.project.file) jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
-		refreshQueueList();
 	};
 
 	var mmNoteG = queueP.add('group'); mmNoteG.alignChildren = ['left','center'];
@@ -643,6 +654,7 @@
 
 	submitBtn.onClick = function() { try { submitMain(); } catch(e) { alert("Submit error:\n" + e.message + "\n(line " + e.line + ")"); } };
 	function submitMain() {
+		reloadQueue();  // refresh from render queue, preserving user overrides
 		if (!app.project)       { alert("A project must be open."); return; }
 		if (!app.project.file)  { alert("Save the project before submitting."); return; }
 		if (GetQueuedCompCount() == 0) { alert("No items are queued in the render queue."); return; }
@@ -821,6 +833,23 @@
 			alert("DEADLINE_PATH not set — cannot locate Deadline Monitor.");
 		}
 	};
+
+	/*** AUTO-RELOAD QUEUE EVERY SECOND ***/
+	var reloadTaskId = app.scheduleTask("try { " +
+		"var p = this; " +
+		"if (p.__aeSubmitReload) p.__aeSubmitReload(); " +
+		"} catch(e) {}", 1000, true);
+	app.__aeSubmitReload = reloadQueue;
+
+	// Clean up timer when panel closes
+	if (panel instanceof Window) {
+		var origClose = panel.onClose;
+		panel.onClose = function() {
+			app.cancelTask(reloadTaskId);
+			delete app.__aeSubmitReload;
+			if (origClose) origClose.call(this);
+		};
+	}
 
 	/*** FINALIZE ***/
 	panel.layout.layout(true);
