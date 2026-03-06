@@ -3,7 +3,7 @@
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
-// v0.3.2
+// v0.3.3
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -488,6 +488,7 @@
     // ── Queue reload ──────────────────────────────────────────────────────────
 
     function reloadQueue() {
+        try {
         var prevCount = itemData.length;
         itemData = collectQueueItems(initMMREnabled, initMMRTaskCount);
 
@@ -506,6 +507,7 @@
             + (h < 10 ? "0" : "") + h + ":"
             + (m < 10 ? "0" : "") + m + ":"
             + (s < 10 ? "0" : "") + s;
+        } catch(e) {} // silently swallow tick errors (e.g. if AE is mid-dialog)
     }
 
 
@@ -757,12 +759,6 @@
             if (!confirm("Project file is on a local drive. Farm workers may not be able to read it. Continue?"))
                 return;
 
-        var anyMulti = false;
-        for (var i = 0; i < itemData.length; i++) if (itemData[i].mode == "Multi") { anyMulti = true; break; }
-        if (anyMulti && !confirm("Multi-Machine Rendering is active for image sequence items.\n" +
-                                 "\"Skip Existing Files\" must be enabled in each comp's Render Settings. Confirmed?"))
-            return;
-
         app.project.save(app.project.file);
 
         var tf    = getTempFolder();
@@ -790,7 +786,7 @@
             var rq = app.project.renderQueue.item(d.rqIndex);
             if (rq.status != RQItemStatus.QUEUED) continue;
 
-            var jn = jobNameEdit.text + " \u2014 " + d.compName + " [RQ" + d.rqIndex + "]";
+            var jn = jobNameEdit.text + " - " + d.compName + " [" + d.rqIndex + "]";
             if (d.mode == "Multi")
                 jn += " (MMR frames " + d.startFrame + "-" + d.endFrame + ")";
 
@@ -872,9 +868,6 @@
             setStatus(numOK + " submitted, " + failed + " failed.", "error");
         }
         statusLocked = true;
-
-        if (itemData.length == 1) alert(lastResult);
-        else alert("Submitted " + numOK + " of " + itemData.length + " jobs successfully.");
     }
 
 
@@ -882,7 +875,7 @@
 
     app.__aeSubmitReload = reloadQueue;
     var reloadTaskId = app.scheduleTask(
-        "try { if (app.__aeSubmitReload) app.__aeSubmitReload(); } catch(e) {}",
+        "try { if (typeof app.__aeSubmitReload === 'function') app.__aeSubmitReload(); } catch(e) {}",
         1000, true);
 
 
