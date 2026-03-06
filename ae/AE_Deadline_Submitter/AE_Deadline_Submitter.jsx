@@ -3,7 +3,7 @@
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
-// v0.3.1
+// v0.3.2
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -15,11 +15,10 @@
     var maximumPriority = 100;
     var isConnected     = false;
     var itemData        = [];
-    var statusLocked    = false; // prevents reloadQueue from overwriting submit results
+    var statusLocked    = false; // prevents reloadQueue from overwriting a submit result
 
-    // Pool lists — seeded from INI, refreshed live via Connect
+    // Pool list — seeded from INI, refreshed live via Connect
     var poolList    = [];
-    var secPoolList = [];
 
 
     // ── Utilities ─────────────────────────────────────────────────────────────
@@ -47,7 +46,6 @@
         return Math.round(val);
     }
 
-    function setSliderValue(text, lo, hi, slider) { slider.value = clampValue(parseInt(text), lo, hi); }
     function trimIllegalChars(s) { return s.replace(/([\*\?\|:\"<>\/\\%\xa3])/g, ""); }
     function truncatePath(p, n)  { return p.length <= n ? p : "\u2026" + p.substring(p.length - (n - 1)); }
 
@@ -92,10 +90,10 @@
         return "";
     }
 
-    // Extract just the filename from a full output path, preserving bracket notation.
-    // e.g. "//server/renders/CompName_v001.[####].exr0001"  ->  "CompName_v001.[####].exr"
+    // Extract filename from full output path, preserving AE bracket notation.
+    // e.g. "//server/out/Shot_v001.[####].exr0001" -> "Shot_v001.[####].exr"
     function getOutputFilename(fsName) {
-        var p = fsName.replace(/\\/g, "/");
+        var p     = fsName.replace(/\\/g, "/");
         var fname = p.substring(p.lastIndexOf("/") + 1);
         // Strip trailing frame digits AE appends after the extension
         var dotIdx = fname.lastIndexOf(".");
@@ -107,6 +105,15 @@
                 fname = fname.substring(0, dotIdx + 1 + extEnd);
         }
         return fname;
+    }
+
+    // Resolve the deadlinecommand executable path (no call made here)
+    function getDeadlineExePath() {
+        var bin = trim($.getenv("DEADLINE_PATH") || "");
+        if (bin == "" && system.osName == "MacOS")
+            bin = trim(system.callSystem("cat /Users/Shared/Thinkbox/DEADLINE_PATH"));
+        if (bin == "") return "deadlinecommand";
+        return (system.osName == "MacOS") ? bin + "/deadlinecommand" : bin + "\\deadlinecommand.exe";
     }
 
 
@@ -122,19 +129,7 @@
     }
 
     function callDeadlineCommand(args, removeNewLineChars) {
-        var deadlineBin = $.getenv("DEADLINE_PATH") || "";
-        if (deadlineBin == "" && system.osName == "MacOS")
-            deadlineBin = system.callSystem("cat /Users/Shared/Thinkbox/DEADLINE_PATH");
-        deadlineBin = trim(deadlineBin);
-
-        var exe;
-        if (deadlineBin == "")
-            exe = "deadlinecommand";
-        else if (system.osName == "MacOS")
-            exe = deadlineBin + "/deadlinecommand";
-        else
-            exe = deadlineBin + "\\deadlinecommand.exe";
-
+        var exe    = getDeadlineExePath();
         var result = system.callSystem('"' + exe + '" ' + args);
 
         if (system.osName == "MacOS") {
@@ -219,10 +214,9 @@
 
     // ── Load settings from INI ────────────────────────────────────────────────
 
-    var initUseCompName     = parseBool(getIniSetting("UseCompName",     "false"));
+    var initUseCompName     = false; // kept for INI back-compat read; not exposed in UI
     var initComment         = getIniSetting("Comment",        "");
     var initPool            = getIniSetting("Pool",           "none");
-    var initSecondaryPool   = getIniSetting("SecondaryPool",  "");
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",      "50")),  0,    100);
     var initMachineLimit    = clampValue(parseInt(getIniSetting("MachineLimit",  "0")),   0,   9999);
     var initMachineList     = getIniSetting("MachineList",    "");
@@ -232,9 +226,8 @@
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount",  "5")),   2,   9999);
 
-    // Seed dropdown lists from saved values (populated live on Connect)
-    poolList    = [initPool];
-    secPoolList = initSecondaryPool ? ["", initSecondaryPool] : [""];
+    // Seed pool list from saved value (populated live on Connect)
+    poolList = [initPool];
 
 
     // ── Validation ────────────────────────────────────────────────────────────
@@ -339,7 +332,7 @@
 
     panel.orientation   = "column";
     panel.alignChildren = ["fill", "top"];
-    panel.spacing       = 6;
+    panel.spacing       = 4;   // tight — no gaps between sections
     panel.margins       = 10;
 
 
@@ -350,23 +343,24 @@
     toolbar.alignChildren = ["left", "center"];
     toolbar.alignment     = ["fill", "top"];
     toolbar.spacing       = 6;
+    toolbar.margins       = [0, 0, 0, 0];
 
     var btnGear  = toolbar.add("button", undefined, "\u2699");
-    btnGear.size = [28, 22];
-    btnGear.helpTip = "Open settings: Deadline connection, pool, scheduling, image sequence handling, job details.";
+    btnGear.size = [34, 26];
+    btnGear.helpTip = "Open settings.";
 
-    var stConn = toolbar.add("statictext", undefined, "\u25CF Not Connected");
+    var stConn = toolbar.add("statictext", undefined, "Not Connected");
     stConn.alignment = ["left", "center"];
     stConn.graphics.foregroundColor = stConn.graphics.newPen(
         stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
     function updateConnStatus() {
         if (isConnected) {
-            stConn.text = "\u25CF Deadline Connected";
+            stConn.text = "Connected";
             stConn.graphics.foregroundColor = stConn.graphics.newPen(
                 stConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
         } else {
-            stConn.text = "\u25CF Not Connected";
+            stConn.text = "Not Connected";
             stConn.graphics.foregroundColor = stConn.graphics.newPen(
                 stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
         }
@@ -375,40 +369,39 @@
     btnGear.onClick = function() { openSettings(); };
 
 
-    // ── Job panel: Name + Priority on one row ─────────────────────────────────
+    // ── Job panel ─────────────────────────────────────────────────────────────
 
     var jobP = panel.add("panel", undefined, "Job");
     jobP.orientation   = "column";
     jobP.alignChildren = ["fill", "top"];
     jobP.margins       = [10, 16, 10, 8];
-    jobP.spacing       = 0;
+    jobP.spacing       = 5;
 
-    var jobRow = jobP.add("group");
-    jobRow.orientation   = "row";
-    jobRow.alignChildren = ["left", "center"];
-    jobRow.alignment     = ["fill", "top"];
-    jobRow.spacing       = 6;
-
-    var stJobName = jobRow.add("statictext", undefined, "Name");
-    stJobName.size = [36, 20];
-
+    // Row 1: Name
+    var nameRow = jobP.add("group");
+    nameRow.orientation   = "row";
+    nameRow.alignChildren = ["left", "center"];
+    nameRow.alignment     = ["fill", "top"];
+    var stNameLabel = nameRow.add("statictext", undefined, "Name");
+    stNameLabel.size = [54, 20];
     var projDisplay = (app.project && app.project.file)
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
-    var jobNameEdit = jobRow.add("edittext", undefined, projDisplay);
+    var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
     jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<prefix> \u2014 <comp> [RQ#]\".";
-    jobNameEdit.enabled   = !initUseCompName;
 
-    var stPriLabel = jobRow.add("statictext", undefined, "Priority");
-    stPriLabel.size = [46, 20];
-
-    var etPri = jobRow.add("edittext", undefined, initPriority + "");
-    etPri.size    = [38, 20];
-    etPri.helpTip = "Job priority 0\u2013100 (0\u2009=\u2009lowest).";
-
+    // Row 2: Priority
+    var priRow = jobP.add("group");
+    priRow.orientation   = "row";
+    priRow.alignChildren = ["left", "center"];
+    priRow.alignment     = ["fill", "top"];
+    var stPriLabel = priRow.add("statictext", undefined, "Priority");
+    stPriLabel.size = [54, 20];
+    var etPri = priRow.add("edittext", undefined, initPriority + "");
+    etPri.size    = [40, 20];
+    etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
-        var v = clampValue(parseInt(this.text), 0, maximumPriority);
-        this.text = v + "";
+        this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
 
 
@@ -420,12 +413,12 @@
     queueP.margins       = [10, 16, 10, 8];
     queueP.spacing       = 4;
 
-    // Columns: # | Name | Type | Frames | Filename
+    // Columns: # | Filename | Frames
     var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 5,
+        numberOfColumns: 3,
         showHeaders:     true,
-        columnTitles:    ["#",  "Name",  "Type",   "Frames",  "Filename"],
-        columnWidths:    [22,   110,     65,        70,        170]
+        columnTitles:    ["#",  "Filename",  "Frames"],
+        columnWidths:    [24,   280,          80]
     });
     queueList.alignment     = ["fill", "fill"];
     queueList.preferredSize = [-1, 180];
@@ -434,13 +427,10 @@
         var selIdx = queueList.selection ? queueList.selection.index : undefined;
         queueList.removeAll();
         for (var i = 0; i < itemData.length; i++) {
-            var d    = itemData[i];
-            var type = d.isMovie ? "Movie" : (d.mode == "Multi" ? "Img (MMR)" : "Image");
-            var li   = queueList.add("item", (i + 1) + "");
-            li.subItems[0].text = d.compName;
-            li.subItems[1].text = type;
-            li.subItems[2].text = d.startFrame + "-" + d.endFrame;
-            li.subItems[3].text = d.outputFilename;
+            var d  = itemData[i];
+            var li = queueList.add("item", (i + 1) + "");
+            li.subItems[0].text = d.outputFilename;
+            li.subItems[1].text = d.startFrame + "-" + d.endFrame;
         }
         if (selIdx != undefined && selIdx >= 0 && selIdx < itemData.length)
             queueList.selection = selIdx;
@@ -457,12 +447,24 @@
         stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
 
 
-    // ── Status bar ────────────────────────────────────────────────────────────
+    // ── Submit button ─────────────────────────────────────────────────────────
+
+    var btnSubmit = panel.add("button", undefined, "Submit to Deadline");
+    btnSubmit.alignment = ["fill", "top"];
+    btnSubmit.helpTip   = "Save project and submit all queued render queue items to Deadline.";
+    btnSubmit.onClick   = function() {
+        try { submitMain(); } catch (e) {
+            setStatus("Submit error: " + e.message, "error");
+            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
+        }
+    };
+
+
+    // ── Inline status ─────────────────────────────────────────────────────────
 
     var stStatus    = panel.add("statictext", undefined, "");
     stStatus.alignment = ["fill", "center"];
     stStatus.justify   = "center";
-    // Initial color — idle grey
     stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
         stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
@@ -472,7 +474,7 @@
         if      (state == "running") col = [0.4,  0.6,  1.0 ];
         else if (state == "success") col = [0.2,  0.8,  0.4 ];
         else if (state == "error")   col = [1.0,  0.3,  0.3 ];
-        else                         col = [0.55, 0.55, 0.55]; // idle
+        else                         col = [0.55, 0.55, 0.55];
         stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
             stStatus.graphics.PenType.SOLID_COLOR, col, 1);
     }
@@ -481,25 +483,6 @@
         var n = itemData.length;
         setStatus(n + (n == 1 ? " item queued." : " items queued."), "idle");
     }
-
-
-    // ── Progress bar ──────────────────────────────────────────────────────────
-
-    var progressBar = panel.add("progressbar", undefined, 0, 100);
-    progressBar.alignment = ["fill", "top"];
-
-
-    // ── Submit button ─────────────────────────────────────────────────────────
-
-    var btnSubmit   = panel.add("button", undefined, "Submit to Deadline");
-    btnSubmit.alignment = ["fill", "bottom"];
-    btnSubmit.helpTip   = "Save project and submit all queued render queue items to Deadline.";
-    btnSubmit.onClick   = function() {
-        try { submitMain(); } catch (e) {
-            setStatus("Submit error: " + e.message, "error");
-            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
-        }
-    };
 
 
     // ── Queue reload ──────────────────────────────────────────────────────────
@@ -513,7 +496,7 @@
 
         refreshQueueList();
 
-        // Unlock submit-result status if the queue contents changed
+        // Unlock submit-result status only when the queue size changes
         if (itemData.length != prevCount) statusLocked = false;
         if (!statusLocked) updateQueueStatus();
 
@@ -548,17 +531,15 @@
             var st = g.add("statictext", undefined, text); st.size = DLS; return st;
         }
         function makeEditRow(parent, label, val) {
-            var g = makeRow(parent); addLabel(g, label);
+            var g  = makeRow(parent); addLabel(g, label);
             var et = g.add("edittext", undefined, val + ""); et.alignment = ["fill", "center"];
             return et;
         }
-        function makeSliderRow(parent, label, val, lo, hi) {
+        function makeNumRow(parent, label, val, lo, hi) {
             var g  = makeRow(parent); addLabel(g, label);
-            var et = g.add("edittext", undefined, val + ""); et.size = [42, 20];
-            var sl = g.add("slider", undefined, val, lo, hi); sl.alignment = ["fill", "center"];
-            et.onChange = function() { setSliderValue(this.text, lo, hi, sl); this.text = Math.round(sl.value) + ""; };
-            sl.onChange = function() { et.text = Math.round(this.value) + ""; };
-            return { edit: et, slider: sl };
+            var et = g.add("edittext", undefined, val + ""); et.size = [52, 20];
+            et.onChange = function() { this.text = clampValue(parseInt(this.text), lo, hi) + ""; };
+            return { edit: et };
         }
         function makeDropdownRow(parent, label, items, sticky) {
             var g  = makeRow(parent); addLabel(g, label);
@@ -571,16 +552,75 @@
             return dd;
         }
 
-        // ── 1. Deadline Connection ─────────────────────────────────────────
+        // ── 1. Image Sequence Handling ─────────────────────────────────────
+        var mmrP = dlg.add("panel", undefined, "Image Sequence Handling");
+        mmrP.orientation = "column"; mmrP.alignChildren = ["fill", "top"];
+        mmrP.margins = [10, 16, 10, 8]; mmrP.spacing = 6;
+
+        var cbMMR    = mmrP.add("checkbox", undefined, "Multi-Machine Rendering (MMR) by default");
+        cbMMR.value   = initMMREnabled;
+        cbMMR.helpTip = "Image sequences are submitted with MMR active \u2014 frames distributed across workers in parallel.\nRequires \"Skip Existing Files\" in each comp's Render Settings.";
+
+        var mmrTaskRow = makeNumRow(mmrP, "Worker count", initMMRTaskCount, 2, 9999);
+        mmrTaskRow.edit.helpTip = "Number of Deadline tasks to split the frame range across.";
+        mmrTaskRow.edit.enabled = initMMREnabled;
+
+        cbMMR.onClick = function() {
+            mmrTaskRow.edit.enabled = this.value;
+        };
+
+        // ── 2. Workers ─────────────────────────────────────────────────────
+        var workP = dlg.add("panel", undefined, "Workers");
+        workP.orientation = "column"; workP.alignChildren = ["fill", "top"];
+        workP.margins = [10, 16, 10, 8]; workP.spacing = 6;
+
+        // Machine List — label then full-width edittext + browse on next row
+        makeRow(workP).add("statictext", undefined, "Machine List");
+        var machInputRow = makeRow(workP);
+        var etMachList   = machInputRow.add("edittext", undefined, initMachineList);
+        etMachList.alignment = ["fill", "center"];
+        etMachList.helpTip   = "Comma-separated machine names for allow/deny filtering.";
+        var btMachBrowse = machInputRow.add("button", undefined, "\u2026");
+        btMachBrowse.size    = [28, 20];
+        btMachBrowse.helpTip = "Browse Deadline machine list.";
+        btMachBrowse.onClick = function() {
+            var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
+            if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
+        };
+
+        var mlRow = makeNumRow(workP, "Machine Limit", initMachineLimit, 0, 9999);
+        mlRow.edit.helpTip = "Maximum machines per job (0 = unlimited).";
+
+        var flagRow = makeRow(workP); flagRow.spacing = 14;
+        var cbDenyList  = flagRow.add("checkbox", undefined, "Machine list is deny list");
+        cbDenyList.value  = initIsBlacklist;
+        var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
+        cbSuspended.value = initSubmitSuspended;
+
+        // ── 3. Job Details (includes Pool/Secondary Pool) ──────────────────
+        var detP = dlg.add("panel", undefined, "Job Details");
+        detP.orientation = "column"; detP.alignChildren = ["fill", "top"];
+        detP.margins = [10, 16, 10, 8]; detP.spacing = 6;
+
+        // Pool dropdown lives here — refreshed by Connect in the Deadline panel below
+        var ddPool    = makeDropdownRow(detP, "Pool", poolList, initPool);
+
+        var etComment = makeEditRow(detP, "Comment", initComment);
+
+        var cbMissing    = detP.add("checkbox", undefined, "Continue on missing footage");
+        cbMissing.value   = initMissingFootage;
+        cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
+
+        // ── 4. Deadline Connection ─────────────────────────────────────────
         var connP = dlg.add("panel", undefined, "Deadline Connection");
         connP.orientation = "column"; connP.alignChildren = ["fill", "top"];
         connP.margins = [10, 16, 10, 8]; connP.spacing = 6;
 
-        // Connect button sits at the top of this panel
+        // Connect button + inline status on one row
         var connBtnRow = makeRow(connP);
         var btnConnect = connBtnRow.add("button", undefined, "Connect");
         btnConnect.size    = [80, 22];
-        btnConnect.helpTip = "Fetch available pools from the Deadline repository.";
+        btnConnect.helpTip = "Connect to Deadline and fetch available pools.";
         var stDlgConn  = connBtnRow.add("statictext", undefined,
             isConnected ? "Connected" : "Not connected");
         stDlgConn.alignment = ["fill", "center"];
@@ -588,8 +628,12 @@
             stDlgConn.graphics.PenType.SOLID_COLOR,
             isConnected ? [0.2, 0.8, 0.4] : [0.55, 0.55, 0.55], 1);
 
-        var ddPool    = makeDropdownRow(connP, "Pool",           poolList,    initPool);
-        var ddSecPool = makeDropdownRow(connP, "Secondary Pool", secPoolList, initSecondaryPool);
+        // Filepath shown inline below the button row
+        var stDeadlinePath = connP.add("statictext", undefined, getDeadlineExePath());
+        stDeadlinePath.alignment  = ["fill", "center"];
+        stDeadlinePath.helpTip    = "Resolved path to deadlinecommand.";
+        stDeadlinePath.graphics.foregroundColor = stDeadlinePath.graphics.newPen(
+            stDeadlinePath.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
 
         btnConnect.onClick = function() {
             btnConnect.enabled = false;
@@ -602,9 +646,7 @@
 
                 if (!isNaN(maxP) && maxP > 0) {
                     maximumPriority = maxP;
-                    // Clamp main-panel priority field if it now exceeds the max
-                    var curPri = clampValue(parseInt(etPri.text), 0, maximumPriority);
-                    etPri.text = curPri + "";
+                    etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
                 }
 
                 function repopulate(dd, items, sticky) {
@@ -616,10 +658,11 @@
                         if (dd.items[i].text == sticky) { dd.selection = i; break; }
                 }
 
-                poolList    = pools;
-                secPoolList = [""].concat(pools);
-                repopulate(ddPool,    poolList,    initPool);
-                repopulate(ddSecPool, secPoolList, initSecondaryPool);
+                poolList = pools;
+                repopulate(ddPool, poolList, initPool);
+
+                // Update the path label in case it resolved differently
+                stDeadlinePath.text = getDeadlineExePath();
 
                 isConnected = true;
                 stDlgConn.text = "Connected \u2014 " + pools.length + " pools";
@@ -633,71 +676,6 @@
             btnConnect.enabled = true;
         };
 
-        // ── 2. Job Details ─────────────────────────────────────────────────
-        var detP = dlg.add("panel", undefined, "Job Details");
-        detP.orientation = "column"; detP.alignChildren = ["fill", "top"];
-        detP.margins = [10, 16, 10, 8]; detP.spacing = 6;
-
-        var etComment = makeEditRow(detP, "Comment", initComment);
-
-        var cbUseComp    = detP.add("checkbox", undefined, "Use comp name as job name");
-        cbUseComp.value   = initUseCompName;
-        cbUseComp.helpTip = "When on, each job is named by its comp name alone, ignoring the project file prefix.";
-
-        var cbMissing    = detP.add("checkbox", undefined, "Continue on missing footage");
-        cbMissing.value   = initMissingFootage;
-        cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
-
-        // ── 3. Workers ─────────────────────────────────────────────────────
-        var workP = dlg.add("panel", undefined, "Workers");
-        workP.orientation = "column"; workP.alignChildren = ["fill", "top"];
-        workP.margins = [10, 16, 10, 8]; workP.spacing = 6;
-
-        var mlRow = makeSliderRow(workP, "Machine Limit", initMachineLimit, 0, 9999);
-        mlRow.edit.helpTip   = "Maximum number of machines that can work on a single job (0 = unlimited).";
-        mlRow.slider.helpTip = "Maximum number of machines that can work on a single job (0 = unlimited).";
-
-        // Machine List — expanded: label on its own row, full-width edittext below
-        var mlLabelRow = makeRow(workP);
-        mlLabelRow.add("statictext", undefined, "Machine List");
-        var mlInputRow = makeRow(workP);
-        var etMachList = mlInputRow.add("edittext", undefined, initMachineList);
-        etMachList.alignment = ["fill", "center"];
-        etMachList.helpTip   = "Comma-separated list of machine names for allow/deny filtering.";
-        var btMachBrowse = mlInputRow.add("button", undefined, "\u2026");
-        btMachBrowse.size    = [28, 20];
-        btMachBrowse.helpTip = "Browse Deadline machine list.";
-        btMachBrowse.onClick = function() {
-            var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
-            if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
-        };
-
-        var flagRow = makeRow(workP); flagRow.spacing = 16;
-        var cbDenyList  = flagRow.add("checkbox", undefined, "Machine list is deny list");
-        cbDenyList.value  = initIsBlacklist;
-        var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
-        cbSuspended.value = initSubmitSuspended;
-
-        // ── 4. Image Sequence Handling ─────────────────────────────────────
-        var mmrP = dlg.add("panel", undefined, "Image Sequence Handling");
-        mmrP.orientation = "column"; mmrP.alignChildren = ["fill", "top"];
-        mmrP.margins = [10, 16, 10, 8]; mmrP.spacing = 6;
-
-        var cbMMR    = mmrP.add("checkbox", undefined, "Multi-Machine Rendering (MMR) by default");
-        cbMMR.value   = initMMREnabled;
-        cbMMR.helpTip = "Image sequences are submitted with MMR active \u2014 frames distributed across workers in parallel.\nRequires \"Skip Existing Files\" in each comp's Render Settings.";
-
-        var mmrTaskRow  = makeSliderRow(mmrP, "Worker count", initMMRTaskCount, 2, 9999);
-        mmrTaskRow.edit.helpTip   = "Number of Deadline tasks to split the frame range across.";
-        mmrTaskRow.slider.helpTip = "Number of Deadline tasks to split the frame range across.";
-        mmrTaskRow.edit.enabled   = initMMREnabled;
-        mmrTaskRow.slider.enabled = initMMREnabled;
-
-        cbMMR.onClick = function() {
-            mmrTaskRow.edit.enabled   = this.value;
-            mmrTaskRow.slider.enabled = this.value;
-        };
-
         // ── Save / Cancel ──────────────────────────────────────────────────
         var dlgBtnRow = dlg.add("group");
         dlgBtnRow.orientation   = "row";
@@ -709,22 +687,18 @@
 
         btnSave.onClick = function() {
             initPool            = ddPool.selection    ? ddPool.selection.text    : initPool;
-            initSecondaryPool   = ddSecPool.selection ? ddSecPool.selection.text : "";
             initComment         = etComment.text;
-            initUseCompName     = cbUseComp.value;
             initMissingFootage  = cbMissing.value;
-            initMachineLimit    = clampValue(parseInt(mlRow.edit.text),         0, 9999);
+            initMachineLimit    = clampValue(parseInt(mlRow.edit.text),      0, 9999);
             initMachineList     = etMachList.text;
             initIsBlacklist     = cbDenyList.value;
             initSubmitSuspended = cbSuspended.value;
             initMMREnabled      = cbMMR.value;
-            initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text),    2, 9999);
+            initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 9999);
 
             setIniSetting("Pool",            initPool);
-            setIniSetting("SecondaryPool",   initSecondaryPool);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
             setIniSetting("Comment",         initComment);
-            setIniSetting("UseCompName",     toBooleanString(initUseCompName));
             setIniSetting("MissingFootage",  toBooleanString(initMissingFootage));
             setIniSetting("MachineLimit",    initMachineLimit    + "");
             setIniSetting("MachineList",     initMachineList);
@@ -733,15 +707,12 @@
             setIniSetting("MMREnabled",      toBooleanString(initMMREnabled));
             setIniSetting("MMRTaskCount",    initMMRTaskCount    + "");
 
-            // Reflect use-comp-name state back on the main panel
-            jobNameEdit.enabled = !initUseCompName;
             dlg.close(1);
         };
 
         dlg.center();
         var result = dlg.show();
 
-        // Refresh toolbar dot and queue after dialog closes
         updateConnStatus();
         reloadQueue();
         return result;
@@ -751,7 +722,7 @@
     // ── Submit logic ──────────────────────────────────────────────────────────
 
     function submitMain() {
-        statusLocked = false; // Reset any previous submit result so reloadQueue can update
+        statusLocked = false;
         reloadQueue();
 
         if (!app.project)       { alert("A project must be open."); return; }
@@ -759,9 +730,9 @@
         if (GetQueuedCompCount() == 0) { alert("No items are queued in the render queue."); return; }
 
         var ws = checkForWhiteSpaceCompName();
-        if (ws.length > 0)  { alert("Comp names with leading/trailing whitespace:\n"  + ws.join("\n")); return; }
+        if (ws.length > 0) { alert("Comp names with leading/trailing whitespace:\n" + ws.join("\n")); return; }
         var il = checkForIllegalCharCompName();
-        if (il.length > 0)  { alert("Comp names with illegal characters:\n"           + il.join("\n")); return; }
+        if (il.length > 0) { alert("Comp names with illegal characters:\n"          + il.join("\n")); return; }
         if (checkForDuplicateComps()) {
             alert("Duplicate comp names detected in the render queue.\n" +
                   "Deadline's AfterEffects plugin identifies comps by name \u2014 duplicates will cause incorrect renders.");
@@ -819,11 +790,7 @@
             var rq = app.project.renderQueue.item(d.rqIndex);
             if (rq.status != RQItemStatus.QUEUED) continue;
 
-            progressBar.value = Math.round(i * 100 / (itemData.length + 1));
-
-            var jn = initUseCompName
-                ? d.compName + " [RQ" + d.rqIndex + "]"
-                : jobNameEdit.text + " \u2014 " + d.compName + " [RQ" + d.rqIndex + "]";
+            var jn = jobNameEdit.text + " \u2014 " + d.compName + " [RQ" + d.rqIndex + "]";
             if (d.mode == "Multi")
                 jn += " (MMR frames " + d.startFrame + "-" + d.endFrame + ")";
 
@@ -835,27 +802,23 @@
             si.writeln("Comment="       + initComment);
             si.writeln("Group=none");
             si.writeln("Pool="          + initPool);
-            si.writeln("SecondaryPool=" + initSecondaryPool);
             si.writeln("Priority="      + pri);
             si.writeln("ConcurrentTasks=1");
             si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
             if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
 
             if (d.isMovie) {
-                // Movie: one task, forced single-machine
-                si.writeln("Frames="      + d.startFrame + "-" + d.endFrame);
+                si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
                 si.writeln("MachineLimit=1");
             } else if (d.mode == "Multi") {
-                // MMR: N tasks, each machine picks up frames via skip-existing
-                si.writeln("Frames=1-"    + d.taskCount);
+                si.writeln("Frames=1-"  + d.taskCount);
                 si.writeln("ChunkSize=1");
                 si.writeln("MachineLimit=0");
                 si.writeln("ExtraInfoKeyValue0=FrameRangeOverride=" + d.startFrame + "-" + d.endFrame);
             } else {
-                // Single: full frame range as one task on one machine
-                si.writeln("Frames="      + d.startFrame + "-" + d.endFrame);
-                si.writeln("ChunkSize="   + (d.endFrame - d.startFrame + 1));
+                si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
+                si.writeln("ChunkSize=" + (d.endFrame - d.startFrame + 1));
                 si.writeln("MachineLimit=" + initMachineLimit);
             }
 
@@ -865,10 +828,10 @@
 
             // ── PluginInfo ─────────────────────────────────────────────────
             var pi = File(tf + "ae_plugin_info.job"); pi.open("w");
-            pi.writeln("SceneFile="  + ppath);
-            pi.writeln("Comp="       + d.compName);
-            pi.writeln("RQIndex="    + d.rqIndex);
-            pi.writeln("Output="     + rq.outputModule(1).file.fsName);
+            pi.writeln("SceneFile=" + ppath);
+            pi.writeln("Comp="      + d.compName);
+            pi.writeln("RQIndex="   + d.rqIndex);
+            pi.writeln("Output="    + rq.outputModule(1).file.fsName);
             if (d.mode == "Multi") {
                 pi.writeln("MultiMachineMode=True");
                 pi.writeln("MultiMachineStartFrame=" + d.startFrame);
@@ -876,8 +839,8 @@
             } else {
                 pi.writeln("MultiMachineMode=false");
             }
-            pi.writeln("Version="              + aeVer);
-            pi.writeln("SubmittedFromVersion="  + app.version);
+            pi.writeln("Version="             + aeVer);
+            pi.writeln("SubmittedFromVersion=" + app.version);
             pi.writeln("MultiProcess=false");
             if (parseInt(aeVer) > 8)
                 pi.writeln("ContinueOnMissingFootage=" + toBooleanString(initMissingFootage));
@@ -900,9 +863,6 @@
             if (lastResult.indexOf("Result=Success") >= 0) numOK++;
         }
 
-        progressBar.value = 100;
-
-        // Show result in status bar, lock it until queue changes
         var failed = itemData.length - numOK;
         if (numOK == itemData.length) {
             setStatus(numOK + (numOK == 1 ? " job" : " jobs") + " submitted successfully.", "success");
@@ -927,8 +887,7 @@
 
 
     // ── Auto-connect on load ──────────────────────────────────────────────────
-    // Fires once ~400 ms after panel build, giving the UI time to render first.
-    // system.callSystem blocks during the call; status shows "Connecting..." meanwhile.
+    // One-shot, fires ~400ms after panel build so the UI is visible first.
 
     app.__aeSubmitAutoConnect = function() {
         setStatus("Connecting to Deadline\u2026", "running");
@@ -942,16 +901,13 @@
             }
 
             poolList    = pools;
-            secPoolList = [""].concat(pools);
             isConnected = true;
             updateConnStatus();
-            // Don't set status here — next reloadQueue tick will show queue count
-            statusLocked = false;
+            statusLocked = false; // let reloadQueue tick update status to queue count
         } catch (e) {
             isConnected = false;
             updateConnStatus();
             setStatus("Deadline failed to connect.", "error");
-            // Not locked — next queue change will clear the error
         }
     };
 
@@ -975,7 +931,7 @@
 
     itemData = collectQueueItems(initMMREnabled, initMMRTaskCount);
     refreshQueueList();
-    updateQueueStatus();   // show initial queue count before connect fires
+    updateQueueStatus();
     updateConnStatus();
 
     panel.layout.layout(true);
