@@ -3,7 +3,7 @@
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
-// v0.3.3
+// v0.3.4
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -223,8 +223,9 @@
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
+    var initAutoConnect     = parseBool(getIniSetting("AutoConnect",      "true"));
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
-    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount",  "5")),   2,   9999);
+    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount",  "5")),   2,   15);
 
     // Seed pool list from saved value (populated live on Connect)
     poolList = [initPool];
@@ -353,6 +354,16 @@
     stConn.alignment = ["left", "center"];
     stConn.graphics.foregroundColor = stConn.graphics.newPen(
         stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+
+    // Spacer pushes version label to the right
+    var tbSpacer = toolbar.add("group");
+    tbSpacer.alignment = ["fill", "center"];
+
+    var stVersion = toolbar.add("statictext", undefined, "v0.3.4");
+    stVersion.alignment = ["right", "center"];
+    stVersion.helpTip   = "AE Deadline Submitter v0.3.4";
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
+        stVersion.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
 
     function updateConnStatus() {
         if (isConnected) {
@@ -563,8 +574,19 @@
         cbMMR.value   = initMMREnabled;
         cbMMR.helpTip = "Image sequences are submitted with MMR active \u2014 frames distributed across workers in parallel.\nRequires \"Skip Existing Files\" in each comp's Render Settings.";
 
-        var mmrTaskRow = makeNumRow(mmrP, "Worker count", initMMRTaskCount, 2, 9999);
-        mmrTaskRow.edit.helpTip = "Number of Deadline tasks to split the frame range across.";
+        // Number on left, label on right
+        var mmrTaskRow = (function() {
+            var g = mmrP.add("group");
+            g.orientation   = "row";
+            g.alignChildren = ["left", "center"];
+            g.alignment     = ["fill", "top"];
+            var et = g.add("edittext", undefined, clampValue(initMMRTaskCount, 2, 15) + "");
+            et.size = [52, 20];
+            et.onChange = function() { this.text = clampValue(parseInt(this.text), 2, 15) + ""; };
+            et.helpTip = "Number of Deadline tasks (workers) to split the frame range across. Max 15.";
+            g.add("statictext", undefined, "Worker / Task Count");
+            return { edit: et };
+        }());
         mmrTaskRow.edit.enabled = initMMREnabled;
 
         cbMMR.onClick = function() {
@@ -618,11 +640,14 @@
         connP.orientation = "column"; connP.alignChildren = ["fill", "top"];
         connP.margins = [10, 16, 10, 8]; connP.spacing = 6;
 
-        // Connect button + inline status on one row
+        // Connect button + auto-connect checkbox + inline status on one row
         var connBtnRow = makeRow(connP);
         var btnConnect = connBtnRow.add("button", undefined, "Connect");
         btnConnect.size    = [80, 22];
         btnConnect.helpTip = "Connect to Deadline and fetch available pools.";
+        var cbAutoConn = connBtnRow.add("checkbox", undefined, "Auto-Connect on Startup");
+        cbAutoConn.value   = initAutoConnect;
+        cbAutoConn.helpTip = "Automatically connect to Deadline when the panel loads.";
         var stDlgConn  = connBtnRow.add("statictext", undefined,
             isConnected ? "Connected" : "Not connected");
         stDlgConn.alignment = ["fill", "center"];
@@ -688,6 +713,7 @@
         var btnSave = dlgBtnRow.add("button", undefined, "Save", { name: "ok" });
 
         btnSave.onClick = function() {
+            initAutoConnect     = cbAutoConn.value;
             initPool            = ddPool.selection    ? ddPool.selection.text    : initPool;
             initComment         = etComment.text;
             initMissingFootage  = cbMissing.value;
@@ -696,8 +722,9 @@
             initIsBlacklist     = cbDenyList.value;
             initSubmitSuspended = cbSuspended.value;
             initMMREnabled      = cbMMR.value;
-            initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 9999);
+            initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 15);
 
+            setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
             setIniSetting("Comment",         initComment);
@@ -761,6 +788,25 @@
 
         app.project.save(app.project.file);
 
+        // Connect lazily if not already connected
+        if (!isConnected) {
+            setStatus("Connecting to Deadline\u2026", "running");
+            try {
+                var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
+                var maxP  = parseInt(callDeadlineCommand("-getmaximumpriority"));
+                if (!isNaN(maxP) && maxP > 0) {
+                    maximumPriority = maxP;
+                    etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
+                }
+                poolList    = pools;
+                isConnected = true;
+                updateConnStatus();
+            } catch (e) {
+                setStatus("Cannot connect to Deadline: " + e.message, "error");
+                return;
+            }
+        }
+
         var tf    = getTempFolder();
         var ppath = app.project.file.fsName;
         var pname = replaceAll(app.project.file.name, "%20", " ");
@@ -786,7 +832,7 @@
             var rq = app.project.renderQueue.item(d.rqIndex);
             if (rq.status != RQItemStatus.QUEUED) continue;
 
-            var jn = jobNameEdit.text + " - " + d.compName + " [" + d.rqIndex + "]";
+            var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.mode == "Multi")
                 jn += " (MMR frames " + d.startFrame + "-" + d.endFrame + ")";
 
@@ -883,6 +929,7 @@
     // One-shot, fires ~400ms after panel build so the UI is visible first.
 
     app.__aeSubmitAutoConnect = function() {
+        if (!initAutoConnect) { updateConnStatus(); return; }
         setStatus("Connecting to Deadline\u2026", "running");
         try {
             var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
