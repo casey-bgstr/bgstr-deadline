@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.4.2
+// v0.4.3
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.4.2";
+    var SCRIPT_VERSION = "v0.4.3";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -278,31 +278,31 @@
         {
             label:     "ProRes 422 Proxy",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 0 -qscale:v 13 -pix_fmt yuv422p10le -vendor apl0",
+            codecArgs: "-c:v prores_ks -profile:v 0 -qscale:v 13 -pix_fmt yuv422p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
             suffix:    "_proxy"
         },
         {
             label:     "ProRes 422 HQ",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 3 -qscale:v 9 -pix_fmt yuv422p10le -vendor apl0",
+            codecArgs: "-c:v prores_ks -profile:v 3 -qscale:v 9 -pix_fmt yuv422p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
             suffix:    "_prores422hq"
         },
         {
             label:     "ProRes 4444",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuv444p10le -vendor apl0",
+            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuv444p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
             suffix:    "_prores4444"
         },
         {
             label:     "ProRes 4444 + Alpha",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuva444p10le -vendor apl0",
+            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuva444p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
             suffix:    "_prores4444a"
         },
         {
             label:     "H.264",
             ext:       "mp4",
-            codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart",
+            codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart",
             suffix:    "_h264"
         }
     ];
@@ -339,7 +339,7 @@
         // Trim trailing slash
         if (outDirFwd.charAt(outDirFwd.length - 1) == "/") outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
 
-        var outputFile = outDirFwd + "/" + baseName + preset.suffix + "." + preset.ext;
+        var outputFile = outDirFwd + "/" + baseName + "." + preset.ext;
         var scaleArg   = halfRes ? "-vf scale=iw/2:ih/2 " : "";
         var fps        = d.fps + "";
         var sf         = d.startFrame + "";
@@ -473,6 +473,12 @@
     stConn.alignment = ["left", "center"];
     stConn.graphics.foregroundColor = stConn.graphics.newPen(
         stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+
+    var stVersion = toolbar.add("statictext", undefined, SCRIPT_VERSION);
+    stVersion.alignment = ["right", "center"];
+    stVersion.justify   = "right";
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
+        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
 
     function updateConnStatus() {
         if (isConnected) {
@@ -628,22 +634,18 @@
 
     var statusRow = panel.add("group");
     statusRow.orientation   = "row";
-    statusRow.alignChildren = ["left", "center"];
+    statusRow.alignChildren = ["center", "center"];
     statusRow.alignment     = ["fill", "top"];
     statusRow.margins       = [0, 0, 0, 0];
     statusRow.spacing       = 4;
 
     var stStatus = statusRow.add("statictext", undefined, "");
     stStatus.alignment = ["fill", "center"];
-    stStatus.justify   = "left";
+    stStatus.justify   = "center";
     stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
         stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
-    var stVersion = statusRow.add("statictext", undefined, SCRIPT_VERSION);
-    stVersion.alignment = ["right", "center"];
-    stVersion.justify   = "right";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
+
 
     function setStatus(msg, state) {
         stStatus.text = msg;
