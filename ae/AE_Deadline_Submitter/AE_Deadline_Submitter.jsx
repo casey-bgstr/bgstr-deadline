@@ -3,7 +3,12 @@
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
-// v0.3.4
+//
+// Post-render encoding: optional ffmpeg CommandLine job submitted as a
+// Deadline dependent job (fires automatically when the AE render completes).
+// Applies to image sequence items only; movie items are skipped silently.
+//
+// v0.4.0
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -15,10 +20,9 @@
     var maximumPriority = 100;
     var isConnected     = false;
     var itemData        = [];
-    var statusLocked    = false; // prevents reloadQueue from overwriting a submit result
+    var statusLocked    = false;
 
-    // Pool list — seeded from INI, refreshed live via Connect
-    var poolList    = [];
+    var poolList = [];
 
 
     // ── Utilities ─────────────────────────────────────────────────────────────
@@ -68,7 +72,7 @@
                 ext == "tar" || ext == "vpr" || ext == "img");
     }
 
-    // Strip AE's trailing frame number suffix and convert [####] -> ####
+    // Strip AE's trailing frame number suffix; convert [####] -> #### for Deadline OutputFilename fields
     function cleanOutputPath(path) {
         var dotIdx = path.lastIndexOf(".");
         if (dotIdx >= 0) {
@@ -81,11 +85,12 @@
         return path.replace("[#", "#").replace("#]", "#");
     }
 
+    // Parse the JobID= line from deadlinecommand output
     function parseJobId(result) {
-        var lines = result.replace("\r", "").split("\n");
+        var lines = result.replace(/\r/g, "").split("\n");
         for (var k = 0; k < lines.length; k++) {
             var idx = lines[k].indexOf("JobID=");
-            if (idx >= 0) return lines[k].substring(idx + 6);
+            if (idx >= 0) return trim(lines[k].substring(idx + 6));
         }
         return "";
     }
@@ -95,7 +100,6 @@
     function getOutputFilename(fsName) {
         var p     = fsName.replace(/\\/g, "/");
         var fname = p.substring(p.lastIndexOf("/") + 1);
-        // Strip trailing frame digits AE appends after the extension
         var dotIdx = fname.lastIndexOf(".");
         if (dotIdx >= 0) {
             var afterDot = fname.substring(dotIdx + 1);
@@ -107,7 +111,30 @@
         return fname;
     }
 
-    // Resolve the deadlinecommand executable path (no call made here)
+    // Convert AE bracket padding [####] -> ffmpeg printf pattern %04d
+    function bracketsToFfmpegPattern(fsName) {
+        var p   = fsName.replace(/\\/g, "/");
+        var bs  = p.indexOf("[#");
+        if (bs < 0) return p; // already a movie or no padding found
+        var be  = p.indexOf("#]", bs);
+        if (be < 0) return p;
+        var count = be - bs; // number of # chars between [ and ]
+        return p.substring(0, bs) + "%" + "0" + count + "d" + p.substring(be + 2);
+    }
+
+    // Strip AE's trailing frame number that gets appended to fsName at runtime
+    // e.g. "//server/Shot.[####].exr0001" -> "//server/Shot.[####].exr"
+    function stripTrailingFrameNumber(fsName) {
+        var dotIdx = fsName.lastIndexOf(".");
+        if (dotIdx < 0) return fsName;
+        var afterDot = fsName.substring(dotIdx + 1);
+        var extEnd = 0;
+        while (extEnd < afterDot.length && (afterDot.charAt(extEnd) < "0" || afterDot.charAt(extEnd) > "9")) extEnd++;
+        if (extEnd > 0 && extEnd < afterDot.length)
+            return fsName.substring(0, dotIdx + 1 + extEnd);
+        return fsName;
+    }
+
     function getDeadlineExePath() {
         var bin = trim($.getenv("DEADLINE_PATH") || "");
         if (bin == "" && system.osName == "MacOS")
@@ -214,21 +241,110 @@
 
     // ── Load settings from INI ────────────────────────────────────────────────
 
-    var initUseCompName     = false; // kept for INI back-compat read; not exposed in UI
-    var initComment         = getIniSetting("Comment",        "");
-    var initPool            = getIniSetting("Pool",           "none");
-    var initPriority        = clampValue(parseInt(getIniSetting("Priority",      "50")),  0,    100);
-    var initMachineLimit    = clampValue(parseInt(getIniSetting("MachineLimit",  "0")),   0,   9999);
-    var initMachineList     = getIniSetting("MachineList",    "");
+    var initComment         = getIniSetting("Comment",         "");
+    var initPool            = getIniSetting("Pool",            "none");
+    var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
+    var initMachineLimit    = clampValue(parseInt(getIniSetting("MachineLimit", "0")),   0,  9999);
+    var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
-    var initAutoConnect     = parseBool(getIniSetting("AutoConnect",      "true"));
+    var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
-    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount",  "5")),   2,   15);
+    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")),   2,    15);
 
-    // Seed pool list from saved value (populated live on Connect)
+    // Post-render encode settings
+    var initEncodeEnabled   = parseBool(getIniSetting("EncodeEnabled",   "false"));
+    var initEncodePreset    = getIniSetting("EncodePreset",   "ProRes 422 HQ");
+    var initEncodeHalf      = parseBool(getIniSetting("EncodeHalf",      "false"));
+    var initFfmpegPath      = getIniSetting("FfmpegPath",     "");
+
+    // Seed pool list from saved value (refreshed live on Connect)
     poolList = [initPool];
+
+
+    // ── Encode preset definitions ─────────────────────────────────────────────
+
+    // Each preset: { label, ext, codecArgs, suffix }
+    // codecArgs are inserted into: ffmpeg -y -framerate {fps} -start_number {sf}
+    //   -i "{input}" {scaleFilter} {codecArgs} "{output}"
+    var ENCODE_PRESETS = [
+        {
+            label:     "ProRes 422 Proxy",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 0 -qscale:v 13 -pix_fmt yuv422p10le -vendor apl0",
+            suffix:    "_proxy"
+        },
+        {
+            label:     "ProRes 422 HQ",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 3 -qscale:v 9 -pix_fmt yuv422p10le -vendor apl0",
+            suffix:    "_prores422hq"
+        },
+        {
+            label:     "ProRes 4444",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuv444p10le -vendor apl0",
+            suffix:    "_prores4444"
+        },
+        {
+            label:     "ProRes 4444 + Alpha",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuva444p10le -vendor apl0",
+            suffix:    "_prores4444a"
+        },
+        {
+            label:     "H.264",
+            ext:       "mp4",
+            codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart",
+            suffix:    "_h264"
+        }
+    ];
+
+    function getPresetByLabel(label) {
+        for (var i = 0; i < ENCODE_PRESETS.length; i++)
+            if (ENCODE_PRESETS[i].label == label) return ENCODE_PRESETS[i];
+        return ENCODE_PRESETS[1]; // default: ProRes 422 HQ
+    }
+
+    function getPresetLabels() {
+        var labels = [];
+        for (var i = 0; i < ENCODE_PRESETS.length; i++) labels.push(ENCODE_PRESETS[i].label);
+        return labels;
+    }
+
+    // Build the ffmpeg arguments string for a given item + preset
+    function buildFfmpegArgs(d, preset, halfRes) {
+        var cleanPath   = stripTrailingFrameNumber(d.outputPath);
+        var inputPat    = bracketsToFfmpegPattern(cleanPath);
+
+        // Output lands in the same directory as the sequence
+        var cleanFwd    = cleanPath.replace(/\\/g, "/");
+        var lastSlash   = cleanFwd.lastIndexOf("/");
+        var outDir      = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
+
+        // Base name: strip extension from the filename portion
+        var fname       = lastSlash >= 0 ? cleanFwd.substring(lastSlash + 1) : cleanFwd;
+        var dotIdx      = fname.lastIndexOf(".");
+        // Also strip AE bracket padding from the base name (e.g. Shot.[####])
+        var bracketIdx  = fname.indexOf(".[");
+        var baseName    = bracketIdx >= 0 ? fname.substring(0, bracketIdx)
+                        : (dotIdx >= 0    ? fname.substring(0, dotIdx) : fname);
+
+        var outputFile  = outDir + "/" + baseName + preset.suffix + "." + preset.ext;
+
+        var scaleFilter = halfRes ? "-vf scale=iw/2:ih/2 " : "";
+
+        var fps = d.fps + "";
+        var sf  = d.startFrame + "";
+
+        // Quote characters in paths — use escaped quotes for callSystem
+        return "-y -framerate " + fps + " -start_number " + sf
+             + " -i \"" + inputPat + "\" "
+             + scaleFilter
+             + preset.codecArgs
+             + " \"" + outputFile + "\"";
+    }
 
 
     // ── Validation ────────────────────────────────────────────────────────────
@@ -304,7 +420,6 @@
                 if (IsMovieFormat(ext)) { isMovie = true; break; }
             }
 
-            // Image sequences: auto-assign MMR when enabled. Movies: always single-machine.
             var mode = isMovie ? "Movie" : (mmrEnabled ? "Multi" : "Single");
 
             items.push({
@@ -333,7 +448,7 @@
 
     panel.orientation   = "column";
     panel.alignChildren = ["fill", "top"];
-    panel.spacing       = 4;   // tight — no gaps between sections
+    panel.spacing       = 4;
     panel.margins       = 10;
 
 
@@ -354,16 +469,6 @@
     stConn.alignment = ["left", "center"];
     stConn.graphics.foregroundColor = stConn.graphics.newPen(
         stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
-
-    // Spacer pushes version label to the right
-    var tbSpacer = toolbar.add("group");
-    tbSpacer.alignment = ["fill", "center"];
-
-    var stVersion = toolbar.add("statictext", undefined, "v0.3.4");
-    stVersion.alignment = ["right", "center"];
-    stVersion.helpTip   = "AE Deadline Submitter v0.3.4";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
 
     function updateConnStatus() {
         if (isConnected) {
@@ -388,7 +493,6 @@
     jobP.margins       = [10, 16, 10, 8];
     jobP.spacing       = 5;
 
-    // Row 1: Name
     var nameRow = jobP.add("group");
     nameRow.orientation   = "row";
     nameRow.alignChildren = ["left", "center"];
@@ -399,9 +503,8 @@
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
-    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<prefix> \u2014 <comp> [RQ#]\".";
+    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<prefix> [RQ#]\".";
 
-    // Row 2: Priority
     var priRow = jobP.add("group");
     priRow.orientation   = "row";
     priRow.alignChildren = ["left", "center"];
@@ -424,7 +527,6 @@
     queueP.margins       = [10, 16, 10, 8];
     queueP.spacing       = 4;
 
-    // Columns: # | Filename | Frames
     var queueList = queueP.add("listbox", undefined, undefined, {
         numberOfColumns: 3,
         showHeaders:     true,
@@ -447,7 +549,6 @@
             queueList.selection = selIdx;
     }
 
-    // Timestamp sits flush-right below the listbox
     var updateRow = queueP.add("group");
     updateRow.orientation   = "row";
     updateRow.alignChildren = ["right", "center"];
@@ -456,6 +557,47 @@
     stLastUpdate.alignment = ["right", "center"];
     stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
         stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
+
+
+    // ── Post-Render Processing row ────────────────────────────────────────────
+    // Checkbox + summary label. Full config lives in Settings dialog.
+
+    var encodeRow = panel.add("group");
+    encodeRow.orientation   = "row";
+    encodeRow.alignChildren = ["left", "center"];
+    encodeRow.alignment     = ["fill", "top"];
+    encodeRow.margins       = [4, 2, 4, 2];
+    encodeRow.spacing       = 6;
+
+    var cbEncode = encodeRow.add("checkbox", undefined, "Post-Render");
+    cbEncode.value   = initEncodeEnabled;
+    cbEncode.helpTip = "Submit an ffmpeg encode job that runs automatically after each AE render completes.\nApplies to image sequence items only. Configure in Settings.";
+
+    var stEncodeSummary = encodeRow.add("statictext", undefined, "");
+    stEncodeSummary.alignment = ["fill", "center"];
+
+    // Update the summary text to reflect current preset/resolution state
+    function updateEncodeSummary() {
+        if (!cbEncode.value) {
+            stEncodeSummary.text = "";
+            stEncodeSummary.graphics.foregroundColor = stEncodeSummary.graphics.newPen(
+                stEncodeSummary.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
+            return;
+        }
+        var label = initEncodePreset;
+        if (initEncodeHalf) label = label + " \u00b7 Half";
+        stEncodeSummary.text = label;
+        stEncodeSummary.graphics.foregroundColor = stEncodeSummary.graphics.newPen(
+            stEncodeSummary.graphics.PenType.SOLID_COLOR, [0.75, 0.75, 0.75], 1);
+    }
+
+    cbEncode.onClick = function() {
+        initEncodeEnabled = cbEncode.value;
+        setIniSetting("EncodeEnabled", toBooleanString(initEncodeEnabled));
+        updateEncodeSummary();
+    };
+
+    updateEncodeSummary();
 
 
     // ── Submit button ─────────────────────────────────────────────────────────
@@ -500,25 +642,24 @@
 
     function reloadQueue() {
         try {
-        var prevCount = itemData.length;
-        itemData = collectQueueItems(initMMREnabled, initMMRTaskCount);
+            var prevCount = itemData.length;
+            itemData = collectQueueItems(initMMREnabled, initMMRTaskCount);
 
-        if (app.project && app.project.file)
-            jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
+            if (app.project && app.project.file)
+                jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
 
-        refreshQueueList();
+            refreshQueueList();
 
-        // Unlock submit-result status only when the queue size changes
-        if (itemData.length != prevCount) statusLocked = false;
-        if (!statusLocked) updateQueueStatus();
+            if (itemData.length != prevCount) statusLocked = false;
+            if (!statusLocked) updateQueueStatus();
 
-        var now = new Date();
-        var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
-        stLastUpdate.text = "Updated "
-            + (h < 10 ? "0" : "") + h + ":"
-            + (m < 10 ? "0" : "") + m + ":"
-            + (s < 10 ? "0" : "") + s;
-        } catch(e) {} // silently swallow tick errors (e.g. if AE is mid-dialog)
+            var now = new Date();
+            var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
+            stLastUpdate.text = "Updated "
+                + (h < 10 ? "0" : "") + h + ":"
+                + (m < 10 ? "0" : "") + m + ":"
+                + (s < 10 ? "0" : "") + s;
+        } catch(e) {} // silently swallow tick errors during AE modal states
     }
 
 
@@ -531,7 +672,7 @@
         dlg.spacing       = 8;
         dlg.margins       = 14;
 
-        var DLS = [120, 20]; // label column width
+        var DLS = [120, 20];
 
         function makeRow(parent) {
             var g = parent.add("group");
@@ -574,7 +715,6 @@
         cbMMR.value   = initMMREnabled;
         cbMMR.helpTip = "Image sequences are submitted with MMR active \u2014 frames distributed across workers in parallel.\nRequires \"Skip Existing Files\" in each comp's Render Settings.";
 
-        // Number on left, label on right
         var mmrTaskRow = (function() {
             var g = mmrP.add("group");
             g.orientation   = "row";
@@ -588,17 +728,37 @@
             return { edit: et };
         }());
         mmrTaskRow.edit.enabled = initMMREnabled;
+        cbMMR.onClick = function() { mmrTaskRow.edit.enabled = this.value; };
 
-        cbMMR.onClick = function() {
-            mmrTaskRow.edit.enabled = this.value;
-        };
+        // ── 2. Post-Render Encoding ────────────────────────────────────────
+        var encP = dlg.add("panel", undefined, "Post-Render Encoding");
+        encP.orientation = "column"; encP.alignChildren = ["fill", "top"];
+        encP.margins = [10, 16, 10, 8]; encP.spacing = 6;
 
-        // ── 2. Workers ─────────────────────────────────────────────────────
+        // Preset dropdown
+        var dlgEncPresetDd = makeDropdownRow(encP, "Codec", getPresetLabels(), initEncodePreset);
+        dlgEncPresetDd.helpTip = "ProRes variants output 10-bit .mov. H.264 outputs 8-bit .mp4.\n"
+                               + "ProRes 4444 + Alpha: only writes a real alpha channel if the source sequence contains one.\n"
+                               + "Encode job fires automatically after the AE render job completes.\n"
+                               + "Applies to image sequence items only.";
+
+        // Resolution radio row
+        var resRow = makeRow(encP);
+        addLabel(resRow, "Resolution");
+        var rbFull = resRow.add("radiobutton", undefined, "Full");
+        var rbHalf = resRow.add("radiobutton", undefined, "Half");
+        rbFull.value = !initEncodeHalf;
+        rbHalf.value =  initEncodeHalf;
+
+        // ffmpeg path (pipeline config — blank = use system PATH)
+        var etFfmpeg = makeEditRow(encP, "ffmpeg path", initFfmpegPath);
+        etFfmpeg.helpTip = "Full path to the ffmpeg executable on the farm workers.\nLeave blank to use the system PATH.";
+
+        // ── 3. Workers ─────────────────────────────────────────────────────
         var workP = dlg.add("panel", undefined, "Workers");
         workP.orientation = "column"; workP.alignChildren = ["fill", "top"];
         workP.margins = [10, 16, 10, 8]; workP.spacing = 6;
 
-        // Machine List — label then full-width edittext + browse on next row
         makeRow(workP).add("statictext", undefined, "Machine List");
         var machInputRow = makeRow(workP);
         var etMachList   = machInputRow.add("edittext", undefined, initMachineList);
@@ -621,26 +781,23 @@
         var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
         cbSuspended.value = initSubmitSuspended;
 
-        // ── 3. Job Details (includes Pool/Secondary Pool) ──────────────────
+        // ── 4. Job Details ─────────────────────────────────────────────────
         var detP = dlg.add("panel", undefined, "Job Details");
         detP.orientation = "column"; detP.alignChildren = ["fill", "top"];
         detP.margins = [10, 16, 10, 8]; detP.spacing = 6;
 
-        // Pool dropdown lives here — refreshed by Connect in the Deadline panel below
         var ddPool    = makeDropdownRow(detP, "Pool", poolList, initPool);
-
         var etComment = makeEditRow(detP, "Comment", initComment);
 
         var cbMissing    = detP.add("checkbox", undefined, "Continue on missing footage");
         cbMissing.value   = initMissingFootage;
         cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
 
-        // ── 4. Deadline Connection ─────────────────────────────────────────
+        // ── 5. Deadline Connection ─────────────────────────────────────────
         var connP = dlg.add("panel", undefined, "Deadline Connection");
         connP.orientation = "column"; connP.alignChildren = ["fill", "top"];
         connP.margins = [10, 16, 10, 8]; connP.spacing = 6;
 
-        // Connect button + auto-connect checkbox + inline status on one row
         var connBtnRow = makeRow(connP);
         var btnConnect = connBtnRow.add("button", undefined, "Connect");
         btnConnect.size    = [80, 22];
@@ -655,7 +812,6 @@
             stDlgConn.graphics.PenType.SOLID_COLOR,
             isConnected ? [0.2, 0.8, 0.4] : [0.55, 0.55, 0.55], 1);
 
-        // Filepath shown inline below the button row
         var stDeadlinePath = connP.add("statictext", undefined, getDeadlineExePath());
         stDeadlinePath.alignment  = ["fill", "center"];
         stDeadlinePath.helpTip    = "Resolved path to deadlinecommand.";
@@ -687,10 +843,7 @@
 
                 poolList = pools;
                 repopulate(ddPool, poolList, initPool);
-
-                // Update the path label in case it resolved differently
                 stDeadlinePath.text = getDeadlineExePath();
-
                 isConnected = true;
                 stDlgConn.text = "Connected \u2014 " + pools.length + " pools";
                 stDlgConn.graphics.foregroundColor = stDlgConn.graphics.newPen(
@@ -724,6 +877,11 @@
             initMMREnabled      = cbMMR.value;
             initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 15);
 
+            // Encode settings
+            initEncodePreset    = dlgEncPresetDd.selection ? dlgEncPresetDd.selection.text : initEncodePreset;
+            initEncodeHalf      = rbHalf.value;
+            initFfmpegPath      = trim(etFfmpeg.text);
+
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
@@ -735,6 +893,9 @@
             setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
             setIniSetting("MMREnabled",      toBooleanString(initMMREnabled));
             setIniSetting("MMRTaskCount",    initMMRTaskCount    + "");
+            setIniSetting("EncodePreset",    initEncodePreset);
+            setIniSetting("EncodeHalf",      toBooleanString(initEncodeHalf));
+            setIniSetting("FfmpegPath",      initFfmpegPath);
 
             dlg.close(1);
         };
@@ -743,8 +904,58 @@
         var result = dlg.show();
 
         updateConnStatus();
+        updateEncodeSummary();
         reloadQueue();
         return result;
+    }
+
+
+    // ── Submit encode job ─────────────────────────────────────────────────────
+    // Called once per image sequence item after its AE render job is submitted.
+    // parentJobId: the job ID string returned by deadlinecommand for the AE job.
+
+    function submitEncodeJob(parentJobId, d, batchName, pri) {
+        var preset   = getPresetByLabel(initEncodePreset);
+        var ffmpegEx = (initFfmpegPath != "") ? initFfmpegPath : "ffmpeg";
+        var ffArgs   = buildFfmpegArgs(d, preset, initEncodeHalf);
+        var tf       = getTempFolder();
+
+        var sep = (system.osName == "MacOS") ? "/" : "\\";
+        var outDir = File(stripTrailingFrameNumber(d.outputPath)).parent.fsName;
+
+        var encJobName = d.compName + " [" + d.rqIndex + "] - " + preset.label
+                       + (initEncodeHalf ? " Half" : "");
+
+        // JobInfo
+        var si = File(tf + "ae_enc_submit_" + d.rqIndex + ".job");
+        si.open("w");
+        si.writeln("Plugin=CommandLine");
+        si.writeln("Name="             + encJobName);
+        si.writeln("BatchName="        + batchName);
+        si.writeln("Comment="          + initComment);
+        si.writeln("Group=none");
+        si.writeln("Pool="             + initPool);
+        si.writeln("Priority="         + pri);
+        si.writeln("Frames=0");
+        si.writeln("ChunkSize=1");
+        si.writeln("MachineLimit=1");
+        si.writeln("ConcurrentTasks=1");
+        si.writeln("JobDependencies="  + parentJobId);
+        si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+        if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
+        si.close();
+
+        // PluginInfo
+        var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + ".job");
+        pi.open("w");
+        pi.writeln("Executable="       + ffmpegEx);
+        pi.writeln("Arguments="        + ffArgs);
+        pi.writeln("StartupDirectory=" + outDir);
+        pi.writeln("Shell=default");
+        pi.writeln("ShellExecute=false");
+        pi.close();
+
+        callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
     }
 
 
@@ -788,7 +999,7 @@
 
         app.project.save(app.project.file);
 
-        // Connect lazily if not already connected
+        // Lazy connect if not already connected
         if (!isConnected) {
             setStatus("Connecting to Deadline\u2026", "running");
             try {
@@ -822,8 +1033,9 @@
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
             aeVer = aeVer.substring(0, aeVer.lastIndexOf("."));
 
-        var pri   = clampValue(parseInt(etPri.text), 0, maximumPriority);
-        var numOK = 0, lastResult = "";
+        var pri    = clampValue(parseInt(etPri.text), 0, maximumPriority);
+        var numOK  = 0;
+        var numEnc = 0;
 
         setStatus("Submitting " + itemData.length + " job" + (itemData.length == 1 ? "" : "s") + "\u2026", "running");
 
@@ -901,13 +1113,36 @@
             }
             pi.close();
 
-            lastResult = callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
-            if (lastResult.indexOf("Result=Success") >= 0) numOK++;
+            var renderResult = callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
+
+            if (renderResult.indexOf("Result=Success") >= 0) {
+                numOK++;
+
+                // Submit dependent encode job for image sequences when encode is enabled
+                if (initEncodeEnabled && !d.isMovie) {
+                    var jobId = parseJobId(renderResult);
+                    if (jobId != "") {
+                        try {
+                            submitEncodeJob(jobId, d, batch, pri);
+                            numEnc++;
+                        } catch (encErr) {
+                            // Encode submission failure is non-fatal — AE job already queued
+                            setStatus("Warning: encode job failed to submit for " + d.compName, "error");
+                        }
+                    }
+                }
+            }
         }
 
+        // Build final status message
         var failed = itemData.length - numOK;
+        var msg;
         if (numOK == itemData.length) {
-            setStatus(numOK + (numOK == 1 ? " job" : " jobs") + " submitted successfully.", "success");
+            msg = numOK + (numOK == 1 ? " job" : " jobs") + " submitted";
+            if (initEncodeEnabled && numEnc > 0)
+                msg += " + " + numEnc + " encode " + (numEnc == 1 ? "job" : "jobs");
+            msg += ".";
+            setStatus(msg, "success");
         } else if (numOK == 0) {
             setStatus("All " + itemData.length + " jobs failed to submit.", "error");
         } else {
@@ -926,7 +1161,6 @@
 
 
     // ── Auto-connect on load ──────────────────────────────────────────────────
-    // One-shot, fires ~400ms after panel build so the UI is visible first.
 
     app.__aeSubmitAutoConnect = function() {
         if (!initAutoConnect) { updateConnStatus(); return; }
@@ -943,7 +1177,7 @@
             poolList    = pools;
             isConnected = true;
             updateConnStatus();
-            statusLocked = false; // let reloadQueue tick update status to queue count
+            statusLocked = false;
         } catch (e) {
             isConnected = false;
             updateConnStatus();
@@ -973,6 +1207,7 @@
     refreshQueueList();
     updateQueueStatus();
     updateConnStatus();
+    updateEncodeSummary();
 
     panel.layout.layout(true);
     panel.layout.resize();
