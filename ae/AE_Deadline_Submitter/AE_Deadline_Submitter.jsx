@@ -235,178 +235,7 @@
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",      "true"));
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount",  "5")),   2,   15);
-
-    // ── Cross-platform path mapping (AEPX rewriting) ─────────────────────────
-    // Each entry: "WinPath|MacPath" — stored in INI as PathMap0, PathMap1, etc.
-    // Defaults seeded on first run; editable via Settings dialog.
-
-    var PATH_MAP_MAX = 10;
-    var DEFAULT_PATH_MAPS = [
-        "J:\\|/Volumes/01_Jobs/",
-        "Z:\\|/Volumes/BGSTR-ENCRYPT/",
-        "R:\\|/Volumes/02_Assets/"
-    ];
-
-    var initPathMaps = [];
-    for (var pm = 0; pm < PATH_MAP_MAX; pm++) {
-        var pmVal = getIniSetting("PathMap" + pm, pm < DEFAULT_PATH_MAPS.length ? DEFAULT_PATH_MAPS[pm] : "");
-        if (pmVal != "") initPathMaps.push(pmVal);
-    }
-    // If INI had nothing at all, seed with defaults
-    if (initPathMaps.length == 0) {
-        for (var pm = 0; pm < DEFAULT_PATH_MAPS.length; pm++) initPathMaps.push(DEFAULT_PATH_MAPS[pm]);
-    }
-
-    function savePathMapsToIni() {
-        // Clear all slots, then write current entries
-        for (var pm = 0; pm < PATH_MAP_MAX; pm++) setIniSetting("PathMap" + pm, "");
-        for (var pm = 0; pm < initPathMaps.length; pm++) setIniSetting("PathMap" + pm, initPathMaps[pm]);
-    }
-
-    // Determine if we're on Mac or Windows
-    var IS_MAC = (system.osName == "MacOS");
-
-    // Rewrite the AEPX file with proper path mapping.
-    // Operates on fullpath= attributes inside <fileReference> tags:
-    //   - Swaps drive prefix (Win<->Mac based on submitting platform)
-    //   - Converts separators (\ to / or / to \)
-    //   - Updates platform= attribute to match the target
-    // Does NOT touch http:// URLs or other XML content.
-    function remapAepxPaths(aepxFile) {
-        if (initPathMaps.length == 0) return;
-
-        aepxFile.encoding = "UTF-8";
-        aepxFile.open("r");
-        var content = aepxFile.read();
-        aepxFile.close();
-
-        // Quick sanity check — if we can't find any fullpath attributes, bail
-        if (content.indexOf('fullpath="') < 0) return;
-
-        // Build mapping pairs based on submitting platform direction.
-        // If submitting from Windows, workers might be Mac -> swap Win paths to Mac.
-        // If submitting from Mac, workers might be Win -> swap Mac paths to Win.
-        // We do BOTH directions so the AEPX works regardless of which worker picks it up.
-        // Deadline's own path mapping on the worker will handle the project-level path;
-        // we handle the internal footage paths here.
-        //
-        // Strategy: normalise all fullpath values to the OTHER platform's format,
-        // since Deadline's worker-side mapper will convert them back if needed.
-        // Actually — we can't know which platform the worker is. So instead we
-        // normalise all paths to use forward slashes and the Mac mount points,
-        // because Deadline's worker-side mapper can then convert /Volumes/X -> Z:\
-        // for Windows workers using the standard Mapped Paths config.
-
-        // Build the replacement table: Windows prefix -> Mac prefix
-        var winToMac = [];
-        for (var m = 0; m < initPathMaps.length; m++) {
-            var pair = initPathMaps[m].split("|");
-            if (pair.length != 2) continue;
-            var win = pair[0];
-            var mac = pair[1];
-            // Normalise: ensure trailing separator
-            if (win.charAt(win.length - 1) != "\\" && win.charAt(win.length - 1) != "/") win += "\\";
-            if (mac.charAt(mac.length - 1) != "/") mac += "/";
-            winToMac.push({ win: win, mac: mac });
-        }
-
-        // Process each <fileReference ... /> tag's fullpath attribute
-        // Pattern: fullpath="..." — we replace the value between quotes
-        var out = [];
-        var cursor = 0;
-
-        while (cursor < content.length) {
-            // Find next fullpath="
-            var fpIdx = content.indexOf('fullpath="', cursor);
-            if (fpIdx < 0) {
-                out.push(content.substring(cursor));
-                break;
-            }
-
-            // Copy everything up to and including fullpath="
-            var valStart = fpIdx + 10; // length of 'fullpath="'
-            out.push(content.substring(cursor, valStart));
-
-            // Find closing quote
-            var valEnd = content.indexOf('"', valStart);
-            if (valEnd < 0) {
-                out.push(content.substring(valStart));
-                break;
-            }
-
-            var origPath = content.substring(valStart, valEnd);
-            var newPath  = origPath;
-
-            // Try Windows -> Mac replacement
-            for (var m = 0; m < winToMac.length; m++) {
-                var winPfx = winToMac[m].win;
-                // Case-insensitive prefix check (Windows drives are case-insensitive)
-                if (origPath.substring(0, winPfx.length).toLowerCase() == winPfx.toLowerCase()) {
-                    newPath = winToMac[m].mac + origPath.substring(winPfx.length);
-                    break;
-                }
-                // Also check with forward-slash variant of Windows prefix (Z:/)
-                var winFwd = winPfx.replace(/\\/g, "/");
-                if (origPath.substring(0, winFwd.length).toLowerCase() == winFwd.toLowerCase()) {
-                    newPath = winToMac[m].mac + origPath.substring(winFwd.length);
-                    break;
-                }
-            }
-
-            // Convert all backslashes to forward slashes in the path
-            newPath = newPath.replace(/\\/g, "/");
-
-            out.push(newPath);
-            cursor = valEnd; // cursor now at the closing quote
-        }
-
-        content = out.join("");
-
-        // Fix platform= attributes inside <fileReference> tags.
-        // Replace platform="Win" with platform="Mac" for the normalised paths.
-        // Scoped: only in <fileReference> tags, not elsewhere in the XML.
-        var result = [];
-        cursor = 0;
-        while (cursor < content.length) {
-            var frIdx = content.indexOf("<fileReference ", cursor);
-            if (frIdx < 0) {
-                result.push(content.substring(cursor));
-                break;
-            }
-            var frEnd = content.indexOf("/>", frIdx);
-            if (frEnd < 0) frEnd = content.indexOf(">", frIdx);
-            if (frEnd < 0) {
-                result.push(content.substring(cursor));
-                break;
-            }
-            frEnd += 2; // include the />
-
-            // Copy up to this tag
-            result.push(content.substring(cursor, frIdx));
-            // Get the tag content and replace platform="Win" with platform="Mac"
-            var tag = content.substring(frIdx, frEnd);
-            tag = tag.replace('platform="Win"', 'platform="Mac"');
-            result.push(tag);
-            cursor = frEnd;
-        }
-
-        content = result.join("");
-
-        // DEBUG — check result after remapping
-        var dbgIdx2 = content.indexOf('fullpath="');
-        var dbgEnd2 = content.indexOf('"', dbgIdx2 + 10);
-        var dbgAfter = (dbgIdx2 >= 0 && dbgEnd2 >= 0) ? content.substring(dbgIdx2 + 10, dbgEnd2) : "(not found)";
-        alert("AEPX post-remap:\nContent length: " + content.length
-            + "\nFirst fullpath after remap: " + dbgAfter.substring(0, 80)
-            + "\nContains Z:\\: " + (content.indexOf("Z:\\") >= 0)
-            + "\nContains /Volumes/: " + (content.indexOf("/Volumes/") >= 0));
-
-        // Write the remapped AEPX
-        aepxFile.encoding = "UTF-8";
-        aepxFile.open("w");
-        aepxFile.write(content);
-        aepxFile.close();
-    }
+    var initPreTaskScript   = getIniSetting("PreTaskScript", "");
 
     // Seed pool list from saved value (populated live on Connect)
     poolList = [initPool];
@@ -889,64 +718,18 @@
             btnConnect.enabled = true;
         };
 
-        // ── 5. Cross-Platform Path Mapping ──────────────────────────────────
-        var pmP = dlg.add("panel", undefined, "Cross-Platform Path Mapping");
-        pmP.orientation = "column"; pmP.alignChildren = ["fill", "top"];
-        pmP.margins = [10, 16, 10, 8]; pmP.spacing = 6;
+        // ── 5. Cross-Platform Rendering ─────────────────────────────────────
+        var xpP = dlg.add("panel", undefined, "Cross-Platform Rendering");
+        xpP.orientation = "column"; xpP.alignChildren = ["fill", "top"];
+        xpP.margins = [10, 16, 10, 8]; xpP.spacing = 6;
 
-        var pmHint = pmP.add("statictext", undefined,
-            "Windows path | Mac path (one pair per row)");
-        pmHint.graphics.foregroundColor = pmHint.graphics.newPen(
-            pmHint.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+        var xpHint = xpP.add("statictext", undefined,
+            "Pre-task script path (fixes .mov cross-platform linking)");
+        xpHint.graphics.foregroundColor = xpHint.graphics.newPen(
+            xpHint.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
-        // Editable list — one edittext per mapping, plus add/remove buttons
-        var pmList = pmP.add("group");
-        pmList.orientation = "column"; pmList.alignChildren = ["fill", "top"];
-        pmList.spacing = 3;
-
-        var pmEdits = []; // array of edittext controls
-
-        function addPathMapRow(value) {
-            var g  = pmList.add("group");
-            g.orientation   = "row";
-            g.alignChildren = ["left", "center"];
-            g.alignment     = ["fill", "top"];
-            var et = g.add("edittext", undefined, value || "");
-            et.alignment  = ["fill", "center"];
-            et.characters = 50;
-            et.helpTip    = "Format: J:\\|/Volumes/01_Jobs/";
-            var btnRm = g.add("button", undefined, "\u2212"); // minus sign
-            btnRm.size    = [24, 20];
-            btnRm.helpTip = "Remove this mapping.";
-            btnRm.onClick = function() {
-                // Find index of this row and remove it
-                for (var r = 0; r < pmEdits.length; r++) {
-                    if (pmEdits[r].group === g) {
-                        pmList.remove(g);
-                        pmEdits.splice(r, 1);
-                        dlg.layout.layout(true);
-                        break;
-                    }
-                }
-            };
-            pmEdits.push({ edit: et, group: g });
-            return et;
-        }
-
-        // Populate from current settings
-        for (var pm = 0; pm < initPathMaps.length; pm++) addPathMapRow(initPathMaps[pm]);
-
-        var pmBtnRow = pmP.add("group");
-        pmBtnRow.orientation   = "row";
-        pmBtnRow.alignChildren = ["left", "center"];
-        var btnAddMap = pmBtnRow.add("button", undefined, "+ Add mapping");
-        btnAddMap.size    = [120, 22];
-        btnAddMap.helpTip = "Add a new Win|Mac path mapping pair.";
-        btnAddMap.onClick = function() {
-            if (pmEdits.length >= PATH_MAP_MAX) return;
-            addPathMapRow("");
-            dlg.layout.layout(true);
-        };
+        var etPreTask = makeEditRow(xpP, "Script path", initPreTaskScript);
+        etPreTask.helpTip = "Full network path to ae_pretask_resave.py.\nLeave blank to disable cross-platform re-save.";
 
         // ── Save / Cancel ──────────────────────────────────────────────────
         var dlgBtnRow = dlg.add("group");
@@ -968,13 +751,7 @@
             initSubmitSuspended = cbSuspended.value;
             initMMREnabled      = cbMMR.value;
             initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 15);
-
-            // Collect path mappings — skip empty rows
-            initPathMaps = [];
-            for (var pm = 0; pm < pmEdits.length; pm++) {
-                var val = trim(pmEdits[pm].edit.text);
-                if (val != "" && val.indexOf("|") > 0) initPathMaps.push(val);
-            }
+            initPreTaskScript   = trim(etPreTask.text);
 
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
@@ -987,7 +764,7 @@
             setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
             setIniSetting("MMREnabled",      toBooleanString(initMMREnabled));
             setIniSetting("MMRTaskCount",    initMMRTaskCount    + "");
-            savePathMapsToIni();
+            setIniSetting("PreTaskScript",   initPreTaskScript);
 
             dlg.close(1);
         };
@@ -1041,22 +818,6 @@
 
         app.project.save(app.project.file);
 
-        // Export an AEPX (XML) copy so Deadline's worker-side path mapping can
-        // remap footage paths inside the project (binary AEP is opaque to it).
-        // This fixes cross-platform .mov relinking on mixed Win/Mac farms.
-        var aepFile  = app.project.file;
-        var aepxName = aepFile.name.replace(/\.aep$/i, ".aepx");
-        var aepxFile = new File(aepFile.parent.fsName + "/" + aepxName);
-        setStatus("Exporting AEPX for cross-platform path mapping\u2026", "running");
-        app.project.save(aepxFile);
-        // Restore the project back to the original .aep so AE doesn't
-        // continue working in .aepx mode
-        app.project.save(aepFile);
-
-        // Rewrite footage paths inside the AEPX for cross-platform compatibility
-        setStatus("Remapping AEPX paths\u2026", "running");
-        remapAepxPaths(aepxFile);
-
         // Connect lazily if not already connected
         if (!isConnected) {
             setStatus("Connecting to Deadline\u2026", "running");
@@ -1077,7 +838,7 @@
         }
 
         var tf    = getTempFolder();
-        var ppath = aepxFile.fsName; // submit the AEPX, not the AEP
+        var ppath = app.project.file.fsName;
         var pname = replaceAll(app.project.file.name, "%20", " ");
         var now   = new Date();
         var stamp = now.getFullYear() + "-"
@@ -1117,6 +878,7 @@
             si.writeln("ConcurrentTasks=1");
             si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
             if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
+            if (initPreTaskScript != "") si.writeln("PreTaskScript=" + initPreTaskScript);
 
             if (d.isMovie) {
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
