@@ -9,20 +9,21 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.6.0
+// v0.7.0
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.0";
+    var SCRIPT_VERSION = "v0.7.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
     var isConnected    = false;
     var itemData       = [];
-    var statusLocked   = false;
+    var statusLocked       = false;
+    var userEditedJobName  = false;  // true once user manually edits the Name field
 
     var poolList = [];
 
@@ -237,7 +238,7 @@
     }
 
     function saveEncodeSettings() {
-        setIniSetting("EncodeEnabled",       toBooleanString(initEncodeEnabled));
+        setIniSetting("EncodeEnabled",       toBooleanString(initEncodePreset != "None"));
         setIniSetting("EncodePreset",        initEncodePreset);
         setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
         setIniSetting("EncodeOutputMode",    initEncodeOutputMode);
@@ -262,8 +263,14 @@
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 2, 15);
 
     // Post-render encode
-    var initEncodeEnabled      = parseBool(getIniSetting("EncodeEnabled",      "false"));
-    var initEncodePreset       = getIniSetting("EncodePreset",       "ProRes 422 HQ");
+    // initEncodeEnabled is derived from the preset — "None" means disabled.
+    // EncodeEnabled INI key is kept for backwards compat but preset is authoritative.
+    var initEncodePreset       = getIniSetting("EncodePreset", "None");
+    // Migrate old EncodeEnabled=true + preset saved without "None": keep preset as-is.
+    // If EncodeEnabled was false and preset isn't "None", treat as disabled.
+    var _legacyEnabled = parseBool(getIniSetting("EncodeEnabled", "false"));
+    if (!_legacyEnabled && initEncodePreset != "None") initEncodePreset = "None";
+    var initEncodeEnabled      = (initEncodePreset != "None");
     var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
     var initEncodeOutputMode   = getIniSetting("EncodeOutputMode",   "same");   // "same" | "custom"
     var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
@@ -278,6 +285,12 @@
     // macOS:   /Applications/FFmpeg/FFmpeg.app/Contents/MacOS/FFmpeg
 
     var ENCODE_PRESETS = [
+        {
+            label:     "None",
+            ext:       "",
+            codecArgs: "",
+            suffix:    ""
+        },
         {
             label:     "ProRes 422 Proxy",
             ext:       "mov",
@@ -567,6 +580,7 @@
     jobP.margins       = [10, 16, 10, 8];
     jobP.spacing       = 5;
 
+    // Name row — user edits are preserved; tick only resets if user hasn't touched it
     var nameRow = jobP.add("group");
     nameRow.orientation   = "row";
     nameRow.alignChildren = ["left", "center"];
@@ -577,20 +591,29 @@
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
-    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<prefix> [RQ#]\".";
+    jobNameEdit.helpTip   = "Batch name. Each item submits as \"<name> [RQ#]\".";
+    jobNameEdit.onChanging = function() { userEditedJobName = true; };
 
-    var priRow = jobP.add("group");
-    priRow.orientation   = "row";
-    priRow.alignChildren = ["left", "center"];
-    priRow.alignment     = ["fill", "top"];
-    var stPriLabel = priRow.add("statictext", undefined, "Priority");
+    // Priority + Comment on the same row
+    var priCommentRow = jobP.add("group");
+    priCommentRow.orientation   = "row";
+    priCommentRow.alignChildren = ["left", "center"];
+    priCommentRow.alignment     = ["fill", "top"];
+    priCommentRow.spacing       = 6;
+    var stPriLabel = priCommentRow.add("statictext", undefined, "Priority");
     stPriLabel.size = [54, 20];
-    var etPri = priRow.add("edittext", undefined, initPriority + "");
+    var etPri = priCommentRow.add("edittext", undefined, initPriority + "");
     etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
+    var stCommentLabel = priCommentRow.add("statictext", undefined, "Comment");
+    stCommentLabel.helpTip = "Optional comment attached to all jobs in this submission.";
+    var etComment = priCommentRow.add("edittext", undefined, initComment);
+    etComment.alignment = ["fill", "center"];
+    etComment.helpTip   = "Optional comment attached to all jobs in this submission.";
+    etComment.onChange  = function() { initComment = this.text; setIniSetting("Comment", initComment); };
 
 
     // ── Queue panel ───────────────────────────────────────────────────────────
@@ -604,15 +627,18 @@
     queueP.spacing       = 4;
 
     var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 2,
+        numberOfColumns: 3,
         showHeaders:     false,
-        columnWidths:    [180, 100]
+        columnWidths:    [160, 70, 90]
     });
     queueList.alignment     = ["fill", "fill"];
     queueList.preferredSize = [-1, 80];
 
+    var queueRefreshing = false; // guard: true while removeAll/repopulate is running
+
     function refreshQueueList() {
         var selIdx = queueList.selection ? queueList.selection.index : undefined;
+        queueRefreshing = true;
         queueList.removeAll();
 
         // One display row per unique rqIndex — batch slices collapse to first entry
@@ -626,16 +652,19 @@
         for (var i = 0; i < rows.length; i++) {
             var d  = rows[i];
             var li = queueList.add("item", d.outputFilename);
-            li.subItems[0].text = d.compStartFrame + "\u2013" + d.compEndFrame + "  " + d.mode;
+            li.subItems[0].text = d.compStartFrame + "\u2013" + d.compEndFrame;
+            li.subItems[1].text = d.mode;
         }
 
         if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
             queueList.selection = selIdx;
+        queueRefreshing = false;
     }
 
-    // Click a queue row to select its comp in AE's render queue panel
+    // Click a queue row to select its comp in AE's render queue panel.
+    // queueRefreshing guard prevents showWindow firing during programmatic repopulation.
     queueList.onChange = function() {
-        if (!this.selection) return;
+        if (queueRefreshing || !this.selection) return;
         var displayIdx = 0;
         var seen = {};
         for (var i = 0; i < itemData.length; i++) {
@@ -730,19 +759,17 @@
     encodeRow.alignment     = ["fill", "top"];
     encodeRow.spacing       = 8;
 
-    var cbEncode = encodeRow.add("checkbox", undefined, "Encode");
-    cbEncode.value   = initEncodeEnabled;
-    cbEncode.helpTip = "Submit an ffmpeg encode job that fires automatically after each AE render completes.\nApplies to image sequence items only.";
-
+    // "None" is the first item — selecting it disables encode (no separate checkbox needed)
     var ddEncodePreset = encodeRow.add("dropdownlist", undefined);
     ddEncodePreset.alignment = ["fill", "center"];
-    ddEncodePreset.helpTip   = "Output codec. ProRes variants output 10-bit .mov; H.264 outputs 8-bit .mp4.\nClick Edit\u2026 for output path and additional options.";
+    ddEncodePreset.helpTip   = "Select a codec to enable post-render encoding.\n"
+                             + "ProRes variants output 10-bit .mov; H.264 outputs 8-bit .mp4.\n"
+                             + "Click Edit\u2026 to configure output path and resolution.";
     var presetLabels = getPresetLabels();
     for (var i = 0; i < presetLabels.length; i++) ddEncodePreset.add("item", presetLabels[i]);
     ddEncodePreset.selection = 0;
     for (var i = 0; i < ddEncodePreset.items.length; i++)
         if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
-    ddEncodePreset.enabled = initEncodeEnabled;
 
     var btnEncodeEdit = encodeRow.add("button", undefined, "Edit\u2026");
     btnEncodeEdit.size    = [46, 20];
@@ -750,28 +777,21 @@
     btnEncodeEdit.enabled = initEncodeEnabled;
     btnEncodeEdit.onClick = function() { openEncodeDialog(); };
 
-    cbEncode.onClick = function() {
-        initEncodeEnabled      = cbEncode.value;
-        ddEncodePreset.enabled = initEncodeEnabled;
-        btnEncodeEdit.enabled  = initEncodeEnabled;
-        saveEncodeSettings();
-        reloadQueue();
-    };
-
     ddEncodePreset.onChange = function() {
         if (!this.selection) return;
-        initEncodePreset = this.selection.text;
+        initEncodePreset  = this.selection.text;
+        initEncodeEnabled = (initEncodePreset != "None");
+        btnEncodeEdit.enabled = initEncodeEnabled;
         saveEncodeSettings();
         reloadQueue();
     };
 
-    // updateEncodeSummary: resyncs dropdown + enabled states after encode dialog closes.
+    // updateEncodeSummary: resyncs dropdown + Edit button state after encode dialog closes.
     function updateEncodeSummary() {
         for (var i = 0; i < ddEncodePreset.items.length; i++)
             if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
-        ddEncodePreset.enabled = initEncodeEnabled;
-        cbEncode.value         = initEncodeEnabled;
-        btnEncodeEdit.enabled  = initEncodeEnabled;
+        initEncodeEnabled     = (initEncodePreset != "None");
+        btnEncodeEdit.enabled = initEncodeEnabled;
     }
 
 
@@ -820,7 +840,7 @@
             var prevCount = itemData.length;
             itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
 
-            if (app.project && app.project.file)
+            if (app.project && app.project.file && !userEditedJobName)
                 jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
 
             refreshQueueList();
@@ -1032,7 +1052,6 @@
         detP.margins = [10, 16, 10, 8]; detP.spacing = 6;
 
         var ddPool    = makeDropdownRow(detP, "Pool", poolList, initPool);
-        var etComment = makeEditRow(detP, "Comment", initComment);
 
         var cbMissing    = detP.add("checkbox", undefined, "Continue on missing footage");
         cbMissing.value   = initMissingFootage;
@@ -1110,7 +1129,6 @@
         btnSave.onClick = function() {
             initAutoConnect     = cbAutoConn.value;
             initPool            = ddPool.selection ? ddPool.selection.text : initPool;
-            initComment         = etComment.text;
             initMissingFootage  = cbMissing.value;
             initMachineList     = etMachList.text;
             initIsBlacklist     = cbDenyList.value;
@@ -1118,7 +1136,6 @@
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
-            setIniSetting("Comment",         initComment);
             setIniSetting("MissingFootage",  toBooleanString(initMissingFootage));
             setIniSetting("MachineList",     initMachineList);
             setIniSetting("IsBlacklist",     toBooleanString(initIsBlacklist));
@@ -1476,7 +1493,7 @@
     panel.onResizing = panel.onResize = function() { this.layout.resize(); };
 
     if (panel instanceof Window) {
-        panel.minimumSize = [360, panel.preferredSize.height];
+        panel.minimumSize = [400, panel.preferredSize.height];
         panel.center();
         panel.show();
     }
