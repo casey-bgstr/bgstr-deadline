@@ -244,6 +244,7 @@
         setIniSetting("EncodeOutputMode",    initEncodeOutputMode);
         setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
         setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
+        setIniSetting("EncodeSeqOnly",        toBooleanString(initEncodeSeqOnly));
     }
 
 
@@ -260,7 +261,7 @@
     // SeqMode: "mmr" | "batch" — replaces legacy MMREnabled bool
     var initSeqMode         = getIniSetting("SeqMode", "mmr");
     if (initSeqMode != "mmr" && initSeqMode != "batch") initSeqMode = "mmr";
-    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 2, 15);
+    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 1, 20);
 
     // Post-render encode
     // initEncodeEnabled is derived from the preset — "None" means disabled.
@@ -274,7 +275,8 @@
     var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
     var initEncodeOutputMode   = getIniSetting("EncodeOutputMode",   "same");   // "same" | "custom"
     var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
-    var initEncodeSeparateBatch = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
+    var initEncodeSeparateBatch  = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
+    var initEncodeSeqOnly        = parseBool(getIniSetting("EncodeSeqOnly",        "true"));
 
     poolList = [initPool];
 
@@ -457,12 +459,12 @@
 
             var outputPath     = rq.outputModule(1).file.fsName;
             var outputFilename = getOutputFilename(outputPath);
-            var encodeLabel    = (!isMovie && initEncodeEnabled) ? initEncodePreset : "\u2014";
+            var encodeLabel    = (initEncodeEnabled && (!isMovie || !initEncodeSeqOnly)) ? initEncodePreset : "\u2014";
 
             if (!isMovie && seqMode == "batch") {
                 // Batch mode: split full frame range into N hard-assigned slices
                 var totalFrames   = ef - sf + 1;
-                var numSlices     = clampValue(taskCount, 1, totalFrames); // never more slices than frames
+                var numSlices     = clampValue(taskCount, 1, Math.min(totalFrames, 20)); // never more slices than frames
                 var sliceSize     = Math.floor(totalFrames / numSlices);
                 var remainder     = totalFrames % numSlices;
                 var modeLabel     = "Batch \u00d7" + numSlices;
@@ -494,7 +496,7 @@
                 }
             } else {
                 // MMR or fallback — one item per render queue entry
-                var mode = isMovie ? "Movie" : ("MMR \u00d7" + taskCount);
+                var mode = isMovie ? "Movie" : ("Multi-Machine \u00d7" + taskCount);
 
                 items.push({
                     rqIndex:          i,
@@ -616,84 +618,6 @@
     etComment.onChange  = function() { initComment = this.text; setIniSetting("Comment", initComment); };
 
 
-    // ── Queue panel ───────────────────────────────────────────────────────────
-    // Compact 2-column list: Filename | Frames+Mode. No headers, ~80px tall.
-    // Click-to-select in AE render queue panel is preserved.
-
-    var queueP = panel.add("panel", undefined, "Queue");
-    queueP.orientation   = "column";
-    queueP.alignChildren = ["fill", "top"];
-    queueP.margins       = [10, 16, 10, 8];
-    queueP.spacing       = 4;
-
-    var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 3,
-        showHeaders:     false,
-        columnWidths:    [160, 70, 90]
-    });
-    queueList.alignment     = ["fill", "fill"];
-    queueList.preferredSize = [-1, 80];
-
-    var queueRefreshing = false; // guard: true while removeAll/repopulate is running
-
-    function refreshQueueList() {
-        var selIdx = queueList.selection ? queueList.selection.index : undefined;
-        queueRefreshing = true;
-        queueList.removeAll();
-
-        // One display row per unique rqIndex — batch slices collapse to first entry
-        var seen = {};
-        var rows = [];
-        for (var i = 0; i < itemData.length; i++) {
-            var d = itemData[i];
-            if (!seen[d.rqIndex]) { seen[d.rqIndex] = true; rows.push(d); }
-        }
-
-        for (var i = 0; i < rows.length; i++) {
-            var d  = rows[i];
-            var li = queueList.add("item", d.outputFilename);
-            li.subItems[0].text = d.compStartFrame + "\u2013" + d.compEndFrame;
-            li.subItems[1].text = d.mode;
-        }
-
-        if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
-            queueList.selection = selIdx;
-        queueRefreshing = false;
-    }
-
-    // Click a queue row to select its comp in AE's render queue panel.
-    // queueRefreshing guard prevents showWindow firing during programmatic repopulation.
-    queueList.onChange = function() {
-        if (queueRefreshing || !this.selection) return;
-        var displayIdx = 0;
-        var seen = {};
-        for (var i = 0; i < itemData.length; i++) {
-            var d = itemData[i];
-            if (!seen[d.rqIndex]) {
-                seen[d.rqIndex] = true;
-                if (displayIdx == this.selection.index) {
-                    try {
-                        app.project.renderQueue.showWindow(true);
-                        var rqItem = app.project.renderQueue.item(d.rqIndex);
-                        if (rqItem) rqItem.comp.selected = true;
-                    } catch(e) {}
-                    break;
-                }
-                displayIdx++;
-            }
-        }
-    };
-
-    var updateRow = queueP.add("group");
-    updateRow.orientation   = "row";
-    updateRow.alignChildren = ["right", "center"];
-    updateRow.alignment     = ["fill", "top"];
-    var stLastUpdate       = updateRow.add("statictext", undefined, "");
-    stLastUpdate.alignment = ["right", "center"];
-    stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
-        stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
-
-
     // ── Image Sequence Settings panel ─────────────────────────────────────────
     // Mode + Task Count promoted from Settings dialog to main panel.
     // Only applies to image sequence items; movie items are always single-machine.
@@ -713,24 +637,27 @@
     var stSeqModeLabel = seqModeRow.add("statictext", undefined, "Mode");
     stSeqModeLabel.size = [54, 20];
 
-    var ddSeqMode = seqModeRow.add("dropdownlist", undefined, ["MMR", "Batch"]);
+    var ddSeqMode = seqModeRow.add("dropdownlist", undefined, ["Multi-Machine", "Batch"]);
     ddSeqMode.alignment = ["fill", "center"];
-    ddSeqMode.helpTip   = "MMR: all workers render the full range simultaneously, each skipping frames claimed by others.\n"
+    ddSeqMode.helpTip   = "Multi-Machine: all workers render the full range simultaneously, each skipping frames claimed by others.\n"
                         + "Requires \u201cSkip Existing Files\u201d in Render Settings.\n\n"
                         + "Batch: frame range split into N hard-assigned slices, one Deadline job per slice.\n"
                         + "No Skip Existing Files required. Cleaner failure isolation.";
     ddSeqMode.selection = 0;
-    for (var i = 0; i < ddSeqMode.items.length; i++)
-        if (ddSeqMode.items[i].text.toLowerCase() == initSeqMode) { ddSeqMode.selection = i; break; }
+    for (var i = 0; i < ddSeqMode.items.length; i++) {
+        var _lbl = ddSeqMode.items[i].text.toLowerCase();
+        if (_lbl == "multi-machine") _lbl = "mmr";
+        if (_lbl == initSeqMode) { ddSeqMode.selection = i; break; }
+    }
 
     var stTaskLabel = seqModeRow.add("statictext", undefined, "Tasks");
-    stTaskLabel.helpTip = "Number of workers (MMR) or frame slices (Batch). Clamped 2\u201315.";
+    stTaskLabel.helpTip = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
 
-    var etTaskCount = seqModeRow.add("edittext", undefined, clampValue(initMMRTaskCount, 2, 15) + "");
+    var etTaskCount = seqModeRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
     etTaskCount.size    = [40, 20];
-    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Batch). Clamped 2\u201315.";
+    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
     etTaskCount.onChange = function() {
-        initMMRTaskCount = clampValue(parseInt(this.text), 2, 15);
+        initMMRTaskCount = clampValue(parseInt(this.text), 1, 20);
         this.text = initMMRTaskCount + "";
         setIniSetting("MMRTaskCount", initMMRTaskCount + "");
         reloadQueue();
@@ -738,7 +665,8 @@
 
     ddSeqMode.onChange = function() {
         if (!this.selection) return;
-        initSeqMode = this.selection.text.toLowerCase();
+        // Map display label to stable INI key
+        initSeqMode = (this.selection.text == "Multi-Machine") ? "mmr" : "batch";
         setIniSetting("SeqMode", initSeqMode);
         reloadQueue();
     };
@@ -779,9 +707,20 @@
 
     ddEncodePreset.onChange = function() {
         if (!this.selection) return;
-        initEncodePreset  = this.selection.text;
-        initEncodeEnabled = (initEncodePreset != "None");
-        btnEncodeEdit.enabled = initEncodeEnabled;
+        initEncodePreset        = this.selection.text;
+        initEncodeEnabled       = (initEncodePreset != "None");
+        btnEncodeEdit.enabled   = initEncodeEnabled;
+        cbEncodeSeqOnly.enabled = initEncodeEnabled;
+        saveEncodeSettings();
+        reloadQueue();
+    };
+
+    var cbEncodeSeqOnly = encodeP.add("checkbox", undefined, "Image sequences only");
+    cbEncodeSeqOnly.value   = initEncodeSeqOnly;
+    cbEncodeSeqOnly.helpTip = "When on, encode jobs are only submitted for image sequence items.\nMovie output items are skipped.";
+    cbEncodeSeqOnly.enabled = initEncodeEnabled;
+    cbEncodeSeqOnly.onClick = function() {
+        initEncodeSeqOnly = cbEncodeSeqOnly.value;
         saveEncodeSettings();
         reloadQueue();
     };
@@ -790,22 +729,90 @@
     function updateEncodeSummary() {
         for (var i = 0; i < ddEncodePreset.items.length; i++)
             if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
-        initEncodeEnabled     = (initEncodePreset != "None");
-        btnEncodeEdit.enabled = initEncodeEnabled;
+        initEncodeEnabled       = (initEncodePreset != "None");
+        btnEncodeEdit.enabled   = initEncodeEnabled;
+        cbEncodeSeqOnly.enabled = initEncodeEnabled;
     }
 
 
-    // ── Submit button ─────────────────────────────────────────────────────────
+    // ── Queue panel ───────────────────────────────────────────────────────────
+    // 4-column list with headers: Name | Frames | Type | Post-Render.
+    // Click-to-select in AE render queue panel is preserved.
 
-    var btnSubmit = panel.add("button", undefined, "Submit to Deadline");
-    btnSubmit.alignment = ["fill", "top"];
-    btnSubmit.helpTip   = "Save project and submit all queued render queue items to Deadline.";
-    btnSubmit.onClick   = function() {
-        try { submitMain(); } catch (e) {
-            setStatus("Submit error: " + e.message, "error");
-            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
+    var queueP = panel.add("panel", undefined, "Queue");
+    queueP.orientation   = "column";
+    queueP.alignChildren = ["fill", "top"];
+    queueP.margins       = [10, 16, 10, 8];
+    queueP.spacing       = 4;
+
+    var queueList = queueP.add("listbox", undefined, undefined, {
+        numberOfColumns: 4,
+        showHeaders:     true,
+        columnTitles:    ["Name", "Frames", "Type", "Post-Render"],
+        columnWidths:    [140, 58, 100, 86]
+    });
+    queueList.alignment     = ["fill", "fill"];
+    queueList.preferredSize = [-1, 80];
+
+    var queueRefreshing = false; // guard: true while removeAll/repopulate is running
+
+    function refreshQueueList() {
+        var selIdx = queueList.selection ? queueList.selection.index : undefined;
+        queueRefreshing = true;
+        queueList.removeAll();
+
+        // One display row per unique rqIndex — batch slices collapse to first entry
+        var seen = {};
+        var rows = [];
+        for (var i = 0; i < itemData.length; i++) {
+            var d = itemData[i];
+            if (!seen[d.rqIndex]) { seen[d.rqIndex] = true; rows.push(d); }
+        }
+
+        for (var i = 0; i < rows.length; i++) {
+            var d  = rows[i];
+            var li = queueList.add("item", d.outputFilename);
+            li.subItems[0].text = d.compStartFrame + "\u2013" + d.compEndFrame;
+            li.subItems[1].text = d.mode;
+            li.subItems[2].text = d.encodeLabel;
+        }
+
+        if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
+            queueList.selection = selIdx;
+        queueRefreshing = false;
+    }
+
+    // Click a queue row to select its comp in AE's render queue panel.
+    // queueRefreshing guard prevents showWindow firing during programmatic repopulation.
+    queueList.onChange = function() {
+        if (queueRefreshing || !this.selection) return;
+        var displayIdx = 0;
+        var seen = {};
+        for (var i = 0; i < itemData.length; i++) {
+            var d = itemData[i];
+            if (!seen[d.rqIndex]) {
+                seen[d.rqIndex] = true;
+                if (displayIdx == this.selection.index) {
+                    try {
+                        app.project.renderQueue.showWindow(true);
+                        var rqItem = app.project.renderQueue.item(d.rqIndex);
+                        if (rqItem) rqItem.comp.selected = true;
+                    } catch(e) {}
+                    break;
+                }
+                displayIdx++;
+            }
         }
     };
+
+    var updateRow = queueP.add("group");
+    updateRow.orientation   = "row";
+    updateRow.alignChildren = ["right", "center"];
+    updateRow.alignment     = ["fill", "top"];
+    var stLastUpdate       = updateRow.add("statictext", undefined, "");
+    stLastUpdate.alignment = ["right", "center"];
+    stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
+        stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
 
 
     // ── Status bar ────────────────────────────────────────────────────────────
@@ -831,6 +838,19 @@
         var n = itemData.length;
         setStatus(n + (n == 1 ? " item queued." : " items queued."), "idle");
     }
+
+
+    // ── Submit button ─────────────────────────────────────────────────────────
+
+    var btnSubmit = panel.add("button", undefined, "Submit to Deadline");
+    btnSubmit.alignment = ["fill", "top"];
+    btnSubmit.helpTip   = "Save project and submit all queued render queue items to Deadline.";
+    btnSubmit.onClick   = function() {
+        try { submitMain(); } catch (e) {
+            setStatus("Submit error: " + e.message, "error");
+            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
+        }
+    };
 
 
     // ── Queue reload ──────────────────────────────────────────────────────────
@@ -1312,7 +1332,7 @@
             // Job name — include slice info for Batch mode
             var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.isMmr)
-                jn += " (MMR " + d.startFrame + "-" + d.endFrame + ")";
+                jn += " (Multi-Machine " + d.startFrame + "-" + d.endFrame + ")";
             else if (d.isBatchSlice)
                 jn += " (Batch " + (d.sliceIndex + 1) + "/" + d.taskCount
                     + " \u2014 frames " + d.startFrame + "-" + d.endFrame + ")";
@@ -1389,7 +1409,7 @@
                 numOK++;
 
                 // Accumulate JobIDs for encode deduplication — one encode job per unique outputPath
-                if (initEncodeEnabled && !d.isMovie) {
+                if (initEncodeEnabled && (!d.isMovie || !initEncodeSeqOnly)) {
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         if (!encodeMap[d.outputPath]) {
