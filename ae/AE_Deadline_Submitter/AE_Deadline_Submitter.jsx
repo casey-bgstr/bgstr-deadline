@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.5.0
+// v0.5.1
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.5.0";
+    var SCRIPT_VERSION = "v0.5.1";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -432,7 +432,10 @@
                 if (IsMovieFormat(ext)) { isMovie = true; break; }
             }
 
-            var mode = isMovie ? "Movie" : (mmrEnabled ? "Multi" : "Single");
+            var mode = isMovie ? "Movie" : (mmrEnabled ? "MMR" : "Single");
+
+            // Encode label: preset name if encode is on and item is a sequence; dash otherwise
+            var encodeLabel = (!isMovie && initEncodeEnabled) ? initEncodePreset : "\u2014";
 
             items.push({
                 rqIndex:          i,
@@ -445,6 +448,7 @@
                 numOutputModules: rq.numOutputModules,
                 isMovie:          isMovie,
                 mode:             mode,
+                encodeLabel:      encodeLabel,
                 taskCount:        mmrTaskCount
             });
         }
@@ -546,10 +550,10 @@
     queueP.spacing       = 4;
 
     var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 3,
+        numberOfColumns: 6,
         showHeaders:     true,
-        columnTitles:    ["#", "Filename", "Frames"],
-        columnWidths:    [24, 280, 80]
+        columnTitles:    ["#", "Filename", "Frames", "Mode", "Encode", "Status"],
+        columnWidths:    [24, 160, 60, 50, 110, 80]
     });
     queueList.alignment     = ["fill", "fill"];
     queueList.preferredSize = [-1, 180];
@@ -562,10 +566,26 @@
             var li = queueList.add("item", (i + 1) + "");
             li.subItems[0].text = d.outputFilename;
             li.subItems[1].text = d.startFrame + "-" + d.endFrame;
+            li.subItems[2].text = d.mode;
+            li.subItems[3].text = d.encodeLabel;
+            li.subItems[4].text = "";   // Status — populated post-submit (future)
         }
         if (selIdx != undefined && selIdx >= 0 && selIdx < itemData.length)
             queueList.selection = selIdx;
     }
+
+    // Click a queue item to select it in AE's render queue panel
+    queueList.onChange = function() {
+        if (!this.selection) return;
+        var d = itemData[this.selection.index];
+        if (!d) return;
+        try {
+            app.project.renderQueue.showWindow(true);
+            // RQ items are 1-based; select by flashing the item's comp
+            var rqItem = app.project.renderQueue.item(d.rqIndex);
+            if (rqItem) rqItem.comp.selected = true;
+        } catch(e) {}
+    };
 
     var updateRow = queueP.add("group");
     updateRow.orientation   = "row";
@@ -1334,7 +1354,7 @@
     panel.onResizing = panel.onResize = function() { this.layout.resize(); };
 
     if (panel instanceof Window) {
-        panel.minimumSize = [420, panel.preferredSize.height];
+        panel.minimumSize = [520, panel.preferredSize.height];
         panel.center();
         panel.show();
     }
