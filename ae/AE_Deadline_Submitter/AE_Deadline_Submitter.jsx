@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.5.2
+// v0.5.3
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.5.2";
+    var SCRIPT_VERSION = "v0.5.3";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -237,11 +237,12 @@
     }
 
     function saveEncodeSettings() {
-        setIniSetting("EncodeEnabled",    toBooleanString(initEncodeEnabled));
-        setIniSetting("EncodePreset",     initEncodePreset);
-        setIniSetting("EncodeHalf",       toBooleanString(initEncodeHalf));
-        setIniSetting("EncodeOutputMode", initEncodeOutputMode);
-        setIniSetting("EncodeOutputPath", initEncodeOutputPath);
+        setIniSetting("EncodeEnabled",       toBooleanString(initEncodeEnabled));
+        setIniSetting("EncodePreset",        initEncodePreset);
+        setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
+        setIniSetting("EncodeOutputMode",    initEncodeOutputMode);
+        setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
+        setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
     }
 
 
@@ -255,17 +256,18 @@
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
-    // SeqMode: "mmr" | "batch" | "single" — replaces legacy MMREnabled bool
+    // SeqMode: "mmr" | "batch" — replaces legacy MMREnabled bool
     var initSeqMode         = getIniSetting("SeqMode", "mmr");
-    if (initSeqMode != "mmr" && initSeqMode != "batch" && initSeqMode != "single") initSeqMode = "mmr";
+    if (initSeqMode != "mmr" && initSeqMode != "batch") initSeqMode = "mmr";
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 2, 15);
 
     // Post-render encode
-    var initEncodeEnabled    = parseBool(getIniSetting("EncodeEnabled",    "false"));
-    var initEncodePreset     = getIniSetting("EncodePreset",     "ProRes 422 HQ");
-    var initEncodeHalf       = parseBool(getIniSetting("EncodeHalf",       "false"));
-    var initEncodeOutputMode = getIniSetting("EncodeOutputMode", "same");   // "same" | "custom"
-    var initEncodeOutputPath = getIniSetting("EncodeOutputPath", "");
+    var initEncodeEnabled      = parseBool(getIniSetting("EncodeEnabled",      "false"));
+    var initEncodePreset       = getIniSetting("EncodePreset",       "ProRes 422 HQ");
+    var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
+    var initEncodeOutputMode   = getIniSetting("EncodeOutputMode",   "same");   // "same" | "custom"
+    var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
+    var initEncodeSeparateBatch = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
 
     poolList = [initPool];
 
@@ -337,8 +339,14 @@
         var baseName   = bracketIdx >= 0 ? fname.substring(0, bracketIdx)
                        : (dotIdx >= 0    ? fname.substring(0, dotIdx) : fname);
 
-        // Output directory: custom path or same directory as sequence
-        var outDirFwd  = (outputDir != "" ? outputDir : (lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : "."));
+        // Output directory: custom path, or one level above the sequence folder.
+        // e.g. //server/renders/Shot_v001/Shot_v001.[####].exr → //server/renders/
+        var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
+        var defaultDir = (function() {
+            var up = seqFolder.lastIndexOf("/");
+            return up >= 0 ? seqFolder.substring(0, up) : seqFolder;
+        }());
+        var outDirFwd  = (outputDir != "" ? outputDir : defaultDir);
         outDirFwd = outDirFwd.replace(/\\/g, "/");
         // Trim trailing slash
         if (outDirFwd.charAt(outDirFwd.length - 1) == "/") outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
@@ -457,20 +465,23 @@
                         fps:              rq.comp.frameRate,
                         startFrame:       sliceSf,
                         endFrame:         sliceEf,
+                        compStartFrame:   sf,
+                        compEndFrame:     ef,
                         outputPath:       outputPath,
                         outputFilename:   outputFilename,
                         numOutputModules: rq.numOutputModules,
                         isMovie:          false,
+                        isMmr:            false,
                         mode:             modeLabel,
                         encodeLabel:      encodeLabel,
                         taskCount:        numSlices,
-                        sliceIndex:       t,       // 0-based slice index for job naming
+                        sliceIndex:       t,
                         isBatchSlice:     true
                     });
                 }
             } else {
-                // MMR, Single, or Movie — one item per render queue entry
-                var mode = isMovie ? "Movie" : (seqMode == "mmr" ? "MMR" : "Single");
+                // MMR or fallback — one item per render queue entry
+                var mode = isMovie ? "Movie" : ("MMR \u00d7" + taskCount);
 
                 items.push({
                     rqIndex:          i,
@@ -478,10 +489,13 @@
                     fps:              rq.comp.frameRate,
                     startFrame:       sf,
                     endFrame:         ef,
+                    compStartFrame:   sf,
+                    compEndFrame:     ef,
                     outputPath:       outputPath,
                     outputFilename:   outputFilename,
                     numOutputModules: rq.numOutputModules,
                     isMovie:          isMovie,
+                    isMmr:            !isMovie,   // true for MMR, false for Movie
                     mode:             mode,
                     encodeLabel:      encodeLabel,
                     taskCount:        taskCount,
@@ -599,16 +613,29 @@
     function refreshQueueList() {
         var selIdx = queueList.selection ? queueList.selection.index : undefined;
         queueList.removeAll();
+
+        // Build one display row per unique rqIndex — batch slices collapse to their first entry
+        var seen   = {};
+        var rows   = [];
         for (var i = 0; i < itemData.length; i++) {
-            var d  = itemData[i];
+            var d = itemData[i];
+            if (!seen[d.rqIndex]) {
+                seen[d.rqIndex] = true;
+                rows.push(d);
+            }
+        }
+
+        for (var i = 0; i < rows.length; i++) {
+            var d  = rows[i];
             var li = queueList.add("item", (i + 1) + "");
             li.subItems[0].text = d.outputFilename;
-            li.subItems[1].text = d.startFrame + "-" + d.endFrame;
+            li.subItems[1].text = d.compStartFrame + "-" + d.compEndFrame;  // full comp range
             li.subItems[2].text = d.mode;
             li.subItems[3].text = d.encodeLabel;
-            li.subItems[4].text = "";   // Status — populated post-submit (future)
+            li.subItems[4].text = "";   // Status — placeholder
         }
-        if (selIdx != undefined && selIdx >= 0 && selIdx < itemData.length)
+
+        if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
             queueList.selection = selIdx;
     }
 
@@ -844,6 +871,12 @@
             if (folder) etCustomPath.text = folder.fsName;
         };
 
+        // Separate batch option
+        var cbSepBatch = dlg.add("checkbox", undefined, "Submit as separate batch");
+        cbSepBatch.value   = initEncodeSeparateBatch;
+        cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
+                           + "When off, encode jobs share the same batch as the AE render jobs.";
+
         // Buttons
         var btnRow = dlg.add("group");
         btnRow.orientation   = "row";
@@ -855,10 +888,11 @@
         var btnApply = btnRow.add("button", undefined, "Apply", { name: "ok" });
 
         btnApply.onClick = function() {
-            initEncodePreset     = ddPreset.selection ? ddPreset.selection.text : initEncodePreset;
-            initEncodeHalf       = rbHalf.value;
-            initEncodeOutputMode = rbCustom.value ? "custom" : "same";
-            initEncodeOutputPath = rbCustom.value ? trim(etCustomPath.text) : "";
+            initEncodePreset        = ddPreset.selection ? ddPreset.selection.text : initEncodePreset;
+            initEncodeHalf          = rbHalf.value;
+            initEncodeOutputMode    = rbCustom.value ? "custom" : "same";
+            initEncodeOutputPath    = rbCustom.value ? trim(etCustomPath.text) : "";
+            initEncodeSeparateBatch = cbSepBatch.value;
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -918,14 +952,12 @@
         mmrP.orientation = "column"; mmrP.alignChildren = ["fill", "top"];
         mmrP.margins = [10, 16, 10, 8]; mmrP.spacing = 6;
 
-        // Mode dropdown: Single / MMR / Batch
+        // Mode dropdown: MMR / Batch
         var modeRow = makeRow(mmrP);
         addLabel(modeRow, "Mode");
-        var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Single", "MMR", "Batch"]);
+        var ddSeqMode = modeRow.add("dropdownlist", undefined, ["MMR", "Batch"]);
         ddSeqMode.alignment = ["fill", "center"];
-        ddSeqMode.helpTip   = "Single: one job renders the full range on one machine.\n"
-                            + "MMR: all workers render the full range simultaneously, skipping frames claimed by others. Requires \"Skip Existing Files\" in Render Settings.\n"
-                            + "Batch: frame range split into N hard-assigned slices, one Deadline job per slice. No Skip Existing Files required.";
+        ddSeqMode.helpTip   = "MMR: all workers render the full range simultaneously, each skipping frames claimed by others.\nRequires \"Skip Existing Files\" in Render Settings.\n\nBatch: frame range split into N hard-assigned slices, one Deadline job per slice.\nNo Skip Existing Files required. Cleaner failure isolation.";
         ddSeqMode.selection = 0;
         for (var i = 0; i < ddSeqMode.items.length; i++)
             if (ddSeqMode.items[i].text.toLowerCase() == initSeqMode) { ddSeqMode.selection = i; break; }
@@ -933,16 +965,9 @@
         var taskRow = makeRow(mmrP);
         addLabel(taskRow, "Task Count");
         var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 2, 15) + "");
-        etTaskCount.size    = [52, 20];
-        etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Batch) to divide the range across. Clamped 2\u201315.";
+        etTaskCount.size     = [52, 20];
+        etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Batch) to divide the range across. Clamped 2\u201315.";
         etTaskCount.onChange = function() { this.text = clampValue(parseInt(this.text), 2, 15) + ""; };
-
-        // Task Count only relevant for MMR or Batch
-        etTaskCount.enabled = (initSeqMode == "mmr" || initSeqMode == "batch");
-        ddSeqMode.onChange = function() {
-            var sel = this.selection ? this.selection.text.toLowerCase() : "single";
-            etTaskCount.enabled = (sel == "mmr" || sel == "batch");
-        };
 
         // ── 2. Workers ─────────────────────────────────────────────────────
         var workP = dlg.add("panel", undefined, "Workers");
@@ -1212,7 +1237,10 @@
             + ("0" + now.getMinutes()).slice(-2);
         // When SeparateBatch is on, batch is built per-item inside the loop
         var sharedBatch = pname + " (" + stamp + ")";
-        var encodeBatch = pname + " - Encoding (" + stamp + ")";
+        // Encode jobs go to their own batch or share the render batch, per user setting
+        var encodeBatch = initEncodeSeparateBatch
+            ? pname + " - Encoding (" + stamp + ")"
+            : sharedBatch;
 
         var aeVer = app.version.substring(0, app.version.indexOf("x"));
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
@@ -1238,7 +1266,7 @@
 
             // Job name — include slice info for Batch mode
             var jn = d.compName + " [" + d.rqIndex + "]";
-            if (d.mode == "MMR")
+            if (d.isMmr)
                 jn += " (MMR " + d.startFrame + "-" + d.endFrame + ")";
             else if (d.isBatchSlice)
                 jn += " (Batch " + (d.sliceIndex + 1) + "/" + d.taskCount
@@ -1261,13 +1289,13 @@
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
                 si.writeln("MachineLimit=1");
-            } else if (d.mode == "MMR") {
+            } else if (d.isMmr) {
                 si.writeln("Frames=1-"  + d.taskCount);
                 si.writeln("ChunkSize=1");
                 si.writeln("MachineLimit=0");
                 si.writeln("ExtraInfoKeyValue0=FrameRangeOverride=" + d.startFrame + "-" + d.endFrame);
             } else {
-                // Batch slice or Single — hard-assigned frame range, renders sequentially on one machine
+                // Hard-assigned frame range — renders sequentially on one machine
                 var sliceLen = d.endFrame - d.startFrame + 1;
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=" + sliceLen);
@@ -1283,7 +1311,7 @@
             pi.writeln("Comp="      + d.compName);
             pi.writeln("RQIndex="   + d.rqIndex);
             pi.writeln("Output="    + rq.outputModule(1).file.fsName);
-            if (d.mode == "MMR") {
+            if (d.isMmr) {
                 pi.writeln("MultiMachineMode=True");
                 pi.writeln("MultiMachineStartFrame=" + d.startFrame);
                 pi.writeln("MultiMachineEndFrame="   + d.endFrame);
@@ -1303,7 +1331,7 @@
             pi.writeln("FailOnWarnings=false");
             pi.writeln("OverrideFailOnExistingAEProcess=false");
             pi.writeln("FailOnExistingAEProcess=false");
-            if (d.mode != "MMR") {
+            if (!d.isMmr) {
                 pi.writeln("MinFileSize=0");
                 pi.writeln("DeleteFilesUnderMinSize=false");
                 pi.writeln("LocalRendering=false");
