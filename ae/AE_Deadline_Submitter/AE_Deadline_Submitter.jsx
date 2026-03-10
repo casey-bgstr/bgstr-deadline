@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.4.5
+// v0.5.0
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.4.5";
+    var SCRIPT_VERSION = "v0.5.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -250,7 +250,6 @@
     var initComment         = getIniSetting("Comment",         "");
     var initPool            = getIniSetting("Pool",            "none");
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
-    var initMachineLimit    = clampValue(parseInt(getIniSetting("MachineLimit", "0")),   0,  9999);
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
@@ -258,7 +257,6 @@
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 2, 15);
-    var initSeparateBatch  = parseBool(getIniSetting("SeparateBatch", "false"));
 
     // Post-render encode
     var initEncodeEnabled    = parseBool(getIniSetting("EncodeEnabled",    "false"));
@@ -899,19 +897,11 @@
             if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
         };
 
-        var mlRow = makeNumRow(workP, "Machine Limit", initMachineLimit, 0, 9999);
-        mlRow.edit.helpTip = "Maximum machines per job (0 = unlimited).";
-
         var flagRow = makeRow(workP); flagRow.spacing = 14;
         var cbDenyList  = flagRow.add("checkbox", undefined, "Machine list is deny list");
         cbDenyList.value  = initIsBlacklist;
         var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
         cbSuspended.value = initSubmitSuspended;
-
-        var cbSeparateBatch = workP.add("checkbox", undefined, "Submit as separate batch");
-        cbSeparateBatch.value   = initSeparateBatch;
-        cbSeparateBatch.helpTip = "Each render queue item gets its own batch name in Deadline Monitor.\n"
-                                + "When off, all items in this submission share a single batch.";
 
         // ── 3. Job Details ─────────────────────────────────────────────────
         var detP = dlg.add("panel", undefined, "Job Details");
@@ -999,26 +989,22 @@
             initPool            = ddPool.selection ? ddPool.selection.text : initPool;
             initComment         = etComment.text;
             initMissingFootage  = cbMissing.value;
-            initMachineLimit    = clampValue(parseInt(mlRow.edit.text),      0, 9999);
             initMachineList     = etMachList.text;
             initIsBlacklist     = cbDenyList.value;
             initSubmitSuspended = cbSuspended.value;
             initMMREnabled      = cbMMR.value;
             initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 15);
-            initSeparateBatch   = cbSeparateBatch.value;
 
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
             setIniSetting("Comment",         initComment);
             setIniSetting("MissingFootage",  toBooleanString(initMissingFootage));
-            setIniSetting("MachineLimit",    initMachineLimit    + "");
             setIniSetting("MachineList",     initMachineList);
             setIniSetting("IsBlacklist",     toBooleanString(initIsBlacklist));
             setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
             setIniSetting("MMREnabled",      toBooleanString(initMMREnabled));
             setIniSetting("MMRTaskCount",    initMMRTaskCount    + "");
-            setIniSetting("SeparateBatch",   toBooleanString(initSeparateBatch));
 
             dlg.close(1);
         };
@@ -1161,6 +1147,7 @@
             + ("0" + now.getMinutes()).slice(-2);
         // When SeparateBatch is on, batch is built per-item inside the loop
         var sharedBatch = pname + " (" + stamp + ")";
+        var encodeBatch = pname + " - Encoding (" + stamp + ")";
 
         var aeVer = app.version.substring(0, app.version.indexOf("x"));
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
@@ -1177,10 +1164,8 @@
             var rq = app.project.renderQueue.item(d.rqIndex);
             if (rq.status != RQItemStatus.QUEUED) continue;
 
-            // Per-item batch: comp name + timestamp; shared batch: project name + timestamp
-            var batch = initSeparateBatch
-                ? d.compName + " (" + stamp + ")"
-                : sharedBatch;
+            // All AE render jobs share a single batch; encode jobs go to the encoding batch
+            var batch = sharedBatch;
 
             var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.mode == "Multi")
@@ -1211,7 +1196,6 @@
             } else {
                 si.writeln("Frames="       + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize="    + (d.endFrame - d.startFrame + 1));
-                si.writeln("MachineLimit=" + initMachineLimit);
             }
 
             for (var j = 1; j <= rq.numOutputModules; j++)
@@ -1261,7 +1245,7 @@
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         try {
-                            submitEncodeJob(jobId, d, batch, pri);
+                            submitEncodeJob(jobId, d, encodeBatch, pri);
                             numEnc++;
                         } catch (encErr) {
                             // Non-fatal — AE render job already queued
