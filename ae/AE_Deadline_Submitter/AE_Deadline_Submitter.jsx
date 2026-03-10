@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.8.0
+// v0.9.0
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.8.0";
+    var SCRIPT_VERSION = "v0.9.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -663,86 +663,6 @@
     };
 
 
-    // ── Queue panel ───────────────────────────────────────────────────────────
-    // 4-column list with headers: Name | Frames | Type | Post-Render.
-    // Click-to-select in AE render queue panel is preserved.
-
-    var queueP = panel.add("panel", undefined, "Queue");
-    queueP.orientation   = "column";
-    queueP.alignChildren = ["fill", "top"];
-    queueP.margins       = [10, 16, 10, 8];
-    queueP.spacing       = 4;
-
-    var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 4,
-        showHeaders:     true,
-        columnTitles:    ["Name", "Frames", "Type", "Post-Render"],
-        columnWidths:    [140, 58, 100, 86]
-    });
-    queueList.alignment     = ["fill", "fill"];
-    queueList.preferredSize = [-1, 80];
-
-    var queueRefreshing = false; // guard: true while removeAll/repopulate is running
-
-    function refreshQueueList() {
-        var selIdx = queueList.selection ? queueList.selection.index : undefined;
-        queueRefreshing = true;
-        queueList.removeAll();
-
-        // One display row per unique rqIndex — batch slices collapse to first entry
-        var seen = {};
-        var rows = [];
-        for (var i = 0; i < itemData.length; i++) {
-            var d = itemData[i];
-            if (!seen[d.rqIndex]) { seen[d.rqIndex] = true; rows.push(d); }
-        }
-
-        for (var i = 0; i < rows.length; i++) {
-            var d  = rows[i];
-            var li = queueList.add("item", d.outputFilename);
-            li.subItems[0].text = d.compStartFrame + "\u2013" + d.compEndFrame;
-            li.subItems[1].text = d.mode;
-            li.subItems[2].text = d.encodeLabel;
-        }
-
-        if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
-            queueList.selection = selIdx;
-        queueRefreshing = false;
-    }
-
-    // Click a queue row to select its comp in AE's render queue panel.
-    // queueRefreshing guard prevents showWindow firing during programmatic repopulation.
-    queueList.onChange = function() {
-        if (queueRefreshing || !this.selection) return;
-        var displayIdx = 0;
-        var seen = {};
-        for (var i = 0; i < itemData.length; i++) {
-            var d = itemData[i];
-            if (!seen[d.rqIndex]) {
-                seen[d.rqIndex] = true;
-                if (displayIdx == this.selection.index) {
-                    try {
-                        app.project.renderQueue.showWindow(true);
-                        var rqItem = app.project.renderQueue.item(d.rqIndex);
-                        if (rqItem) rqItem.comp.selected = true;
-                    } catch(e) {}
-                    break;
-                }
-                displayIdx++;
-            }
-        }
-    };
-
-    var updateRow = queueP.add("group");
-    updateRow.orientation   = "row";
-    updateRow.alignChildren = ["right", "center"];
-    updateRow.alignment     = ["fill", "top"];
-    var stLastUpdate       = updateRow.add("statictext", undefined, "");
-    stLastUpdate.alignment = ["right", "center"];
-    stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
-        stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
-
-
     // ── Post-Render panel ─────────────────────────────────────────────────────
     // Checkbox + codec dropdown always visible. Edit... for output path / separate batch.
 
@@ -808,8 +728,23 @@
     }
 
     function updateQueueStatus() {
-        var n = itemData.length;
-        setStatus(n + (n == 1 ? " item queued." : " items queued."), "idle");
+        var rqCount  = 0;
+        var encCount = 0;
+        var seen = {};
+        for (var i = 0; i < itemData.length; i++) {
+            var d = itemData[i];
+            if (!seen[d.rqIndex]) { seen[d.rqIndex] = true; rqCount++; }
+            if (d.encodeLabel && d.encodeLabel != "\u2014") encCount++;
+        }
+        if (rqCount == 0) {
+            setStatus("No queued items.", "idle");
+            return;
+        }
+        var msg = rqCount + (rqCount == 1 ? " item queued" : " items queued");
+        if (encCount > 0)
+            msg += ", " + encCount + " to post-render";
+        msg += ".";
+        setStatus(msg, "idle");
     }
 
 
@@ -844,17 +779,8 @@
             if (app.project && app.project.file && !userEditedJobName)
                 jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
 
-            refreshQueueList();
-
             if (itemData.length != prevCount) statusLocked = false;
             if (!statusLocked) updateQueueStatus();
-
-            var now = new Date();
-            var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
-            stLastUpdate.text = "Updated "
-                + (h < 10 ? "0" : "") + h + ":"
-                + (m < 10 ? "0" : "") + m + ":"
-                + (s < 10 ? "0" : "") + s;
         } catch(e) {}
     }
 
@@ -1438,9 +1364,9 @@
         var failed = itemData.length - numOK;
         var msg;
         if (numOK == itemData.length) {
-            msg = numOK + (numOK == 1 ? " job" : " jobs") + " submitted";
+            msg = numOK + (numOK == 1 ? " item submitted" : " items submitted");
             if (initEncodeEnabled && numEnc > 0)
-                msg += " + " + numEnc + " encode " + (numEnc == 1 ? "job" : "jobs");
+                msg += ", " + numEnc + " post-render " + (numEnc == 1 ? "job" : "jobs") + " queued";
             msg += ".";
             setStatus(msg, "success");
         } else if (numOK == 0) {
@@ -1502,7 +1428,6 @@
     // ── Finalize ──────────────────────────────────────────────────────────────
 
     itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
-    refreshQueueList();
     updateQueueStatus();
     updateConnStatus();
     updateEncodeSummary();
