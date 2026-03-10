@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.4.3
+// v0.4.5
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.4.3";
+    var SCRIPT_VERSION = "v0.4.5";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -258,6 +258,7 @@
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
     var initMMREnabled      = parseBool(getIniSetting("MMREnabled",      "true"));
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 2, 15);
+    var initSeparateBatch  = parseBool(getIniSetting("SeparateBatch", "false"));
 
     // Post-render encode
     var initEncodeEnabled    = parseBool(getIniSetting("EncodeEnabled",    "false"));
@@ -328,7 +329,10 @@
         var cleanFwd   = cleanPath.replace(/\\/g, "/");
         var lastSlash  = cleanFwd.lastIndexOf("/");
         var fname      = lastSlash >= 0 ? cleanFwd.substring(lastSlash + 1) : cleanFwd;
+        // Strip bracket padding and extension to get clean base name.
+        // Handles both "Shot.[####].exr" and "Shot_[####].exr" conventions.
         var bracketIdx = fname.indexOf(".[");
+        if (bracketIdx < 0) bracketIdx = fname.indexOf("_[");
         var dotIdx     = fname.lastIndexOf(".");
         var baseName   = bracketIdx >= 0 ? fname.substring(0, bracketIdx)
                        : (dotIdx >= 0    ? fname.substring(0, dotIdx) : fname);
@@ -344,8 +348,14 @@
         var fps        = d.fps + "";
         var sf         = d.startFrame + "";
 
+        // EXR sequences are linear light — apply Rec709 transfer function on input
+        // so the encode looks correct without double-gamma on non-linear sources.
+        var srcExt    = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
+        var linearArg = (srcExt == "exr") ? "-apply_trc iec61966_2_1 " : "";
+
         return "-y -framerate " + fps + " -start_number " + sf
-             + " -i \"" + inputPat + "\" "
+             + " " + linearArg
+             + "-i \"" + inputPat + "\" "
              + scaleArg
              + preset.codecArgs
              + " \"" + outputFile + "\"";
@@ -898,6 +908,11 @@
         var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
         cbSuspended.value = initSubmitSuspended;
 
+        var cbSeparateBatch = workP.add("checkbox", undefined, "Submit as separate batch");
+        cbSeparateBatch.value   = initSeparateBatch;
+        cbSeparateBatch.helpTip = "Each render queue item gets its own batch name in Deadline Monitor.\n"
+                                + "When off, all items in this submission share a single batch.";
+
         // ── 3. Job Details ─────────────────────────────────────────────────
         var detP = dlg.add("panel", undefined, "Job Details");
         detP.orientation = "column"; detP.alignChildren = ["fill", "top"];
@@ -990,6 +1005,7 @@
             initSubmitSuspended = cbSuspended.value;
             initMMREnabled      = cbMMR.value;
             initMMRTaskCount    = clampValue(parseInt(mmrTaskRow.edit.text), 2, 15);
+            initSeparateBatch   = cbSeparateBatch.value;
 
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
@@ -1002,6 +1018,7 @@
             setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
             setIniSetting("MMREnabled",      toBooleanString(initMMREnabled));
             setIniSetting("MMRTaskCount",    initMMRTaskCount    + "");
+            setIniSetting("SeparateBatch",   toBooleanString(initSeparateBatch));
 
             dlg.close(1);
         };
@@ -1142,7 +1159,8 @@
             + ("0" + now.getDate()).slice(-2) + " "
             + ("0" + now.getHours()).slice(-2) + ":"
             + ("0" + now.getMinutes()).slice(-2);
-        var batch = pname + " (" + stamp + ")";
+        // When SeparateBatch is on, batch is built per-item inside the loop
+        var sharedBatch = pname + " (" + stamp + ")";
 
         var aeVer = app.version.substring(0, app.version.indexOf("x"));
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
@@ -1158,6 +1176,11 @@
             var d  = itemData[i];
             var rq = app.project.renderQueue.item(d.rqIndex);
             if (rq.status != RQItemStatus.QUEUED) continue;
+
+            // Per-item batch: comp name + timestamp; shared batch: project name + timestamp
+            var batch = initSeparateBatch
+                ? d.compName + " (" + stamp + ")"
+                : sharedBatch;
 
             var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.mode == "Multi")
