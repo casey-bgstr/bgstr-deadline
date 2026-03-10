@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.7.0
+// v0.8.0
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.7.0";
+    var SCRIPT_VERSION = "v0.8.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -596,26 +596,20 @@
     jobNameEdit.helpTip   = "Batch name. Each item submits as \"<name> [RQ#]\".";
     jobNameEdit.onChanging = function() { userEditedJobName = true; };
 
-    // Priority + Comment on the same row
-    var priCommentRow = jobP.add("group");
-    priCommentRow.orientation   = "row";
-    priCommentRow.alignChildren = ["left", "center"];
-    priCommentRow.alignment     = ["fill", "top"];
-    priCommentRow.spacing       = 6;
-    var stPriLabel = priCommentRow.add("statictext", undefined, "Priority");
+    // Priority row
+    var priRow = jobP.add("group");
+    priRow.orientation   = "row";
+    priRow.alignChildren = ["left", "center"];
+    priRow.alignment     = ["fill", "top"];
+    priRow.spacing       = 6;
+    var stPriLabel = priRow.add("statictext", undefined, "Priority");
     stPriLabel.size = [54, 20];
-    var etPri = priCommentRow.add("edittext", undefined, initPriority + "");
+    var etPri = priRow.add("edittext", undefined, initPriority + "");
     etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
-    var stCommentLabel = priCommentRow.add("statictext", undefined, "Comment");
-    stCommentLabel.helpTip = "Optional comment attached to all jobs in this submission.";
-    var etComment = priCommentRow.add("edittext", undefined, initComment);
-    etComment.alignment = ["fill", "center"];
-    etComment.helpTip   = "Optional comment attached to all jobs in this submission.";
-    etComment.onChange  = function() { initComment = this.text; setIniSetting("Comment", initComment); };
 
 
     // ── Image Sequence Settings panel ─────────────────────────────────────────
@@ -633,9 +627,6 @@
     seqModeRow.alignChildren = ["left", "center"];
     seqModeRow.alignment     = ["fill", "top"];
     seqModeRow.spacing       = 8;
-
-    var stSeqModeLabel = seqModeRow.add("statictext", undefined, "Mode");
-    stSeqModeLabel.size = [54, 20];
 
     var ddSeqMode = seqModeRow.add("dropdownlist", undefined, ["Multi-Machine", "Batch"]);
     ddSeqMode.alignment = ["fill", "center"];
@@ -670,69 +661,6 @@
         setIniSetting("SeqMode", initSeqMode);
         reloadQueue();
     };
-
-
-    // ── Post-Render panel ─────────────────────────────────────────────────────
-    // Checkbox + codec dropdown always visible. Edit... for output path / separate batch.
-
-    var encodeP = panel.add("panel", undefined, "Post-Render");
-    encodeP.orientation   = "column";
-    encodeP.alignChildren = ["fill", "top"];
-    encodeP.margins       = [10, 16, 10, 8];
-    encodeP.spacing       = 6;
-
-    var encodeRow = encodeP.add("group");
-    encodeRow.orientation   = "row";
-    encodeRow.alignChildren = ["left", "center"];
-    encodeRow.alignment     = ["fill", "top"];
-    encodeRow.spacing       = 8;
-
-    // "None" is the first item — selecting it disables encode (no separate checkbox needed)
-    var ddEncodePreset = encodeRow.add("dropdownlist", undefined);
-    ddEncodePreset.alignment = ["fill", "center"];
-    ddEncodePreset.helpTip   = "Select a codec to enable post-render encoding.\n"
-                             + "ProRes variants output 10-bit .mov; H.264 outputs 8-bit .mp4.\n"
-                             + "Click Edit\u2026 to configure output path and resolution.";
-    var presetLabels = getPresetLabels();
-    for (var i = 0; i < presetLabels.length; i++) ddEncodePreset.add("item", presetLabels[i]);
-    ddEncodePreset.selection = 0;
-    for (var i = 0; i < ddEncodePreset.items.length; i++)
-        if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
-
-    var btnEncodeEdit = encodeRow.add("button", undefined, "Edit\u2026");
-    btnEncodeEdit.size    = [46, 20];
-    btnEncodeEdit.helpTip = "Configure output destination, resolution, and batch options.";
-    btnEncodeEdit.enabled = initEncodeEnabled;
-    btnEncodeEdit.onClick = function() { openEncodeDialog(); };
-
-    ddEncodePreset.onChange = function() {
-        if (!this.selection) return;
-        initEncodePreset        = this.selection.text;
-        initEncodeEnabled       = (initEncodePreset != "None");
-        btnEncodeEdit.enabled   = initEncodeEnabled;
-        cbEncodeSeqOnly.enabled = initEncodeEnabled;
-        saveEncodeSettings();
-        reloadQueue();
-    };
-
-    var cbEncodeSeqOnly = encodeP.add("checkbox", undefined, "Image sequences only");
-    cbEncodeSeqOnly.value   = initEncodeSeqOnly;
-    cbEncodeSeqOnly.helpTip = "When on, encode jobs are only submitted for image sequence items.\nMovie output items are skipped.";
-    cbEncodeSeqOnly.enabled = initEncodeEnabled;
-    cbEncodeSeqOnly.onClick = function() {
-        initEncodeSeqOnly = cbEncodeSeqOnly.value;
-        saveEncodeSettings();
-        reloadQueue();
-    };
-
-    // updateEncodeSummary: resyncs dropdown + Edit button state after encode dialog closes.
-    function updateEncodeSummary() {
-        for (var i = 0; i < ddEncodePreset.items.length; i++)
-            if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
-        initEncodeEnabled       = (initEncodePreset != "None");
-        btnEncodeEdit.enabled   = initEncodeEnabled;
-        cbEncodeSeqOnly.enabled = initEncodeEnabled;
-    }
 
 
     // ── Queue panel ───────────────────────────────────────────────────────────
@@ -815,13 +743,58 @@
         stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
 
 
-    // ── Status bar ────────────────────────────────────────────────────────────
+    // ── Post-Render panel ─────────────────────────────────────────────────────
+    // Checkbox + codec dropdown always visible. Edit... for output path / separate batch.
 
-    var stStatus = panel.add("statictext", undefined, "");
-    stStatus.alignment = ["fill", "top"];
-    stStatus.justify   = "center";
-    stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
-        stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+    var encodeP = panel.add("panel", undefined, "Post-Render");
+    encodeP.orientation   = "column";
+    encodeP.alignChildren = ["fill", "top"];
+    encodeP.margins       = [10, 16, 10, 8];
+    encodeP.spacing       = 6;
+
+    var encodeRow = encodeP.add("group");
+    encodeRow.orientation   = "row";
+    encodeRow.alignChildren = ["left", "center"];
+    encodeRow.alignment     = ["fill", "top"];
+    encodeRow.spacing       = 8;
+
+    // "None" is the first item — selecting it disables encode (no separate checkbox needed)
+    var ddEncodePreset = encodeRow.add("dropdownlist", undefined);
+    ddEncodePreset.alignment = ["fill", "center"];
+    ddEncodePreset.helpTip   = "Select a codec to enable post-render encoding.\n"
+                             + "ProRes variants output 10-bit .mov; H.264 outputs 8-bit .mp4.\n"
+                             + "Click Edit\u2026 to configure output path and resolution.";
+    var presetLabels = getPresetLabels();
+    for (var i = 0; i < presetLabels.length; i++) ddEncodePreset.add("item", presetLabels[i]);
+    ddEncodePreset.selection = 0;
+    for (var i = 0; i < ddEncodePreset.items.length; i++)
+        if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
+
+    var btnEncodeEdit = encodeRow.add("button", undefined, "Edit\u2026");
+    btnEncodeEdit.size    = [46, 20];
+    btnEncodeEdit.helpTip = "Configure output destination, resolution, and batch options.";
+    btnEncodeEdit.enabled = initEncodeEnabled;
+    btnEncodeEdit.onClick = function() { openEncodeDialog(); };
+
+    ddEncodePreset.onChange = function() {
+        if (!this.selection) return;
+        initEncodePreset        = this.selection.text;
+        initEncodeEnabled       = (initEncodePreset != "None");
+        btnEncodeEdit.enabled = initEncodeEnabled;
+        saveEncodeSettings();
+        reloadQueue();
+    };
+
+    // updateEncodeSummary: resyncs dropdown + Edit button state after encode dialog closes.
+    function updateEncodeSummary() {
+        for (var i = 0; i < ddEncodePreset.items.length; i++)
+            if (ddEncodePreset.items[i].text == initEncodePreset) { ddEncodePreset.selection = i; break; }
+        initEncodeEnabled     = (initEncodePreset != "None");
+        btnEncodeEdit.enabled = initEncodeEnabled;
+    }
+
+
+    // ── Status bar helpers (element added after Submit button) ──────────────────
 
     function setStatus(msg, state) {
         stStatus.text = msg;
@@ -851,6 +824,14 @@
             alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
         }
     };
+
+    // ── Status bar ────────────────────────────────────────────────────────────
+
+    var stStatus = panel.add("statictext", undefined, "");
+    stStatus.alignment = ["fill", "top"];
+    stStatus.justify   = "center";
+    stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
+        stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
 
     // ── Queue reload ──────────────────────────────────────────────────────────
@@ -885,11 +866,18 @@
         var dlg = new Window("dialog", "Post-Render Encoding", undefined, { resizeable: false });
         dlg.orientation   = "column";
         dlg.alignChildren = ["fill", "top"];
-        dlg.spacing       = 10;
+        dlg.spacing       = 8;
         dlg.margins       = 14;
 
-        var DLS = [90, 20];
-
+        function makeSubPanel(parent, title) {
+            var p = parent.add("panel", undefined, title);
+            p.orientation   = "column";
+            p.alignChildren = ["fill", "top"];
+            p.margins       = [10, 16, 10, 8];
+            p.spacing       = 6;
+            p.alignment     = ["fill", "top"];
+            return p;
+        }
         function makeRow(parent) {
             var g = parent.add("group");
             g.orientation   = "row";
@@ -898,57 +886,54 @@
             g.spacing       = 8;
             return g;
         }
-        function addLabel(g, text) {
-            var st = g.add("statictext", undefined, text);
-            st.size = DLS;
-            return st;
-        }
 
-        // Codec dropdown
-        var codecRow = makeRow(dlg);
-        addLabel(codecRow, "Codec");
+        // ── Render Settings ───────────────────────────────────────────────
+        var renderP = makeSubPanel(dlg, "Render Settings");
+
+        var codecRow = makeRow(renderP);
+        var stCodecLabel = codecRow.add("statictext", undefined, "Codec");
+        stCodecLabel.size = [70, 20];
         var ddPreset = codecRow.add("dropdownlist", undefined);
         ddPreset.alignment = ["fill", "center"];
         ddPreset.helpTip   = "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
                            + "H.264 outputs 8-bit .mp4 via libx264.\n"
-                           + "ProRes 4444 + Alpha: only encodes a real alpha channel if the source sequence contains one.\n"
-                           + "ffmpeg path is resolved per platform: Program Files on Windows, /Applications on macOS.";
+                           + "ProRes 4444 + Alpha preserves a real alpha channel if present in source.\n"
+                           + "ffmpeg resolved per platform: Program Files on Windows, /Applications on macOS.";
         var labels = getPresetLabels();
-        for (var i = 0; i < labels.length; i++) ddPreset.add("item", labels[i]);
+        // Skip "None" in the dialog dropdown — it should never be set here
+        for (var i = 0; i < labels.length; i++)
+            if (labels[i] != "None") ddPreset.add("item", labels[i]);
         ddPreset.selection = 0;
         for (var i = 0; i < ddPreset.items.length; i++)
             if (ddPreset.items[i].text == initEncodePreset) { ddPreset.selection = i; break; }
 
-        // Resolution radio
-        var resRow = makeRow(dlg);
-        addLabel(resRow, "Resolution");
+        var resRow = makeRow(renderP);
+        var stResLabel = resRow.add("statictext", undefined, "Output");
+        stResLabel.size = [70, 20];
         var rbFull = resRow.add("radiobutton", undefined, "Full");
         var rbHalf = resRow.add("radiobutton", undefined, "Half");
         rbFull.value = !initEncodeHalf;
         rbHalf.value =  initEncodeHalf;
         rbHalf.helpTip = "Scales output to 50% of source resolution via ffmpeg -vf scale=iw/2:ih/2.";
 
-        // Output destination
-        var outP = dlg.add("panel", undefined, "Output");
-        outP.orientation   = "column";
-        outP.alignChildren = ["fill", "top"];
-        outP.margins       = [10, 16, 10, 8];
-        outP.spacing       = 6;
+        // ── Destination ───────────────────────────────────────────────────
+        var destP = makeSubPanel(dlg, "Destination");
 
-        var rbSame   = outP.add("radiobutton", undefined, "Same folder as render output");
-        var rbCustom = outP.add("radiobutton", undefined, "Custom folder");
+        var rbSame   = destP.add("radiobutton", undefined, "Next to file");
+        var rbCustom = destP.add("radiobutton", undefined, "Choose path");
         rbSame.value   = (initEncodeOutputMode == "same");
         rbCustom.value = (initEncodeOutputMode == "custom");
+        rbSame.helpTip   = "Encoded file is written one level above the image sequence folder.";
+        rbCustom.helpTip = "Write encoded file to a specified folder.";
 
-        var customRow = makeRow(outP);
+        var customRow = makeRow(destP);
         var etCustomPath = customRow.add("edittext", undefined, initEncodeOutputPath);
         etCustomPath.alignment = ["fill", "center"];
-        etCustomPath.helpTip   = "Destination folder for encoded files. All encode jobs in this submission write here.";
+        etCustomPath.helpTip   = "Destination folder for encoded files.";
         var btnBrowse = customRow.add("button", undefined, "\u2026");
         btnBrowse.size    = [28, 20];
         btnBrowse.helpTip = "Browse for output folder.";
 
-        // Disable path row when "same" is selected
         etCustomPath.enabled = (initEncodeOutputMode == "custom");
         btnBrowse.enabled    = (initEncodeOutputMode == "custom");
 
@@ -960,19 +945,24 @@
             etCustomPath.enabled = true;
             btnBrowse.enabled    = true;
         };
-
         btnBrowse.onClick = function() {
             var folder = Folder.selectDialog("Select output folder for encoded files");
             if (folder) etCustomPath.text = folder.fsName;
         };
 
-        // Separate batch option
-        var cbSepBatch = dlg.add("checkbox", undefined, "Submit as separate batch");
+        // ── Options ───────────────────────────────────────────────────────
+        var optP = makeSubPanel(dlg, "Options");
+
+        var cbSepBatch = optP.add("checkbox", undefined, "Submit as separate batch");
         cbSepBatch.value   = initEncodeSeparateBatch;
         cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                            + "When off, encode jobs share the same batch as the AE render jobs.";
 
-        // Buttons
+        var cbSeqOnly = optP.add("checkbox", undefined, "Image sequences only");
+        cbSeqOnly.value   = initEncodeSeqOnly;
+        cbSeqOnly.helpTip = "When on, encode jobs are only submitted for image sequence items.\nMovie output items are skipped.";
+
+        // ── Buttons ───────────────────────────────────────────────────────
         var btnRow = dlg.add("group");
         btnRow.orientation   = "row";
         btnRow.alignment     = ["fill", "bottom"];
@@ -988,6 +978,7 @@
             initEncodeOutputMode    = rbCustom.value ? "custom" : "same";
             initEncodeOutputPath    = rbCustom.value ? trim(etCustomPath.text) : "";
             initEncodeSeparateBatch = cbSepBatch.value;
+            initEncodeSeqOnly       = cbSeqOnly.value;
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -1073,6 +1064,12 @@
 
         var ddPool    = makeDropdownRow(detP, "Pool", poolList, initPool);
 
+        var commentRow = makeRow(detP);
+        commentRow.add("statictext", undefined, "Comment");
+        var etComment = commentRow.add("edittext", undefined, initComment);
+        etComment.alignment = ["fill", "center"];
+        etComment.helpTip   = "Optional comment attached to all jobs in this submission.";
+
         var cbMissing    = detP.add("checkbox", undefined, "Continue on missing footage");
         cbMissing.value   = initMissingFootage;
         cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
@@ -1153,8 +1150,10 @@
             initMachineList     = etMachList.text;
             initIsBlacklist     = cbDenyList.value;
             initSubmitSuspended = cbSuspended.value;
+            initComment         = etComment.text;
             setIniSetting("AutoConnect",     toBooleanString(initAutoConnect));
             setIniSetting("Pool",            initPool);
+            setIniSetting("Comment",         initComment);
             setIniSetting("Priority",        clampValue(parseInt(etPri.text), 0, maximumPriority) + "");
             setIniSetting("MissingFootage",  toBooleanString(initMissingFootage));
             setIniSetting("MachineList",     initMachineList);
