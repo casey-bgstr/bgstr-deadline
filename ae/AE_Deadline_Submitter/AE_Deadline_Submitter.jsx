@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.6.1 — Tab refinements
+// v0.6.2 — Tab refinements
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.1";
+    var SCRIPT_VERSION = "v0.6.2";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -723,79 +723,6 @@
     renderTab.margins       = [8, 10, 8, 8];
 
 
-    // ── Image Sequence Handling ───────────────────────────────────────────────
-
-    var seqP = renderTab.add("panel", undefined, "Image Sequence Handling");
-    seqP.orientation   = "column";
-    seqP.alignChildren = ["fill", "top"];
-    seqP.margins       = [10, 16, 10, 8];
-    seqP.spacing       = 6;
-
-    // Inline status for when no image sequences are queued
-    var stSeqNote = seqP.add("statictext", undefined, "No image sequences queued.");
-    stSeqNote.alignment = ["fill", "center"];
-    stSeqNote.justify   = "center";
-    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
-        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
-    stSeqNote.visible = false;
-
-    var modeRow = makeRow(seqP);
-    addLabel(modeRow, "Mode");
-    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Batch"]);
-    ddSeqMode.alignment = ["fill", "center"];
-    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
-                        + "each skipping frames claimed by others.\n"
-                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
-                        + "Batch: frame range split into N hard-assigned slices,\n"
-                        + "one Deadline job per slice. No Skip Existing Files required.";
-    ddSeqMode.selection = 0;
-    if (initSeqMode == "batch") ddSeqMode.selection = 1;
-
-    var taskRow = makeRow(seqP);
-    addLabel(taskRow, "Task count");
-    var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
-    etTaskCount.size     = [52, 20];
-    etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
-
-    // MMR warning — always visible when Multi-Machine Render is selected
-    var stMmrWarn = seqP.add("statictext", undefined,
-        "Multi-Machine Render requires \"Skip Existing Files\" enabled in each comp\u2019s Render Settings.");
-    stMmrWarn.alignment = ["fill", "center"];
-    stMmrWarn.graphics.foregroundColor = stMmrWarn.graphics.newPen(
-        stMmrWarn.graphics.PenType.SOLID_COLOR, [1.0, 0.7, 0.3], 1);
-
-    // Update seq controls enabled state + MMR warning visibility
-    function updateSeqPanel() {
-        var hasSeq = hasImageSequences();
-        stSeqNote.visible    = !hasSeq;
-        ddSeqMode.enabled    = hasSeq;
-        etTaskCount.enabled  = hasSeq;
-
-        // Show MMR warning only when MMR selected and image sequences exist
-        var isMmrMode = (ddSeqMode.selection && ddSeqMode.selection.index == 0);
-        stMmrWarn.visible = hasSeq && isMmrMode;
-    }
-
-    // Map display label back to internal seqMode key
-    function getSeqModeKey() {
-        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
-        return "mmr";
-    }
-
-    ddSeqMode.onChange = function() {
-        initSeqMode = getSeqModeKey();
-        setIniSetting("SeqMode", initSeqMode);
-        updateSeqPanel();
-        reloadQueue();
-    };
-    etTaskCount.onChange = function() {
-        this.text = clampValue(parseInt(this.text), 1, 20) + "";
-        initMMRTaskCount = parseInt(this.text);
-        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
-        reloadQueue();
-    };
-
-
     // ── Post-Render ───────────────────────────────────────────────────────────
 
     var encP = renderTab.add("panel", undefined, "Post-Render");
@@ -848,14 +775,14 @@
         if (folder) etDestPath.text = folder.fsName;
     };
 
-    // Image sequences only checkbox
-    var cbSeqOnly = encP.add("checkbox", undefined, "Image sequences only");
+    // Checkboxes row — Image sequences only + Submit as separate batch
+    var encFlagsRow = makeRow(encP);
+    encFlagsRow.spacing = 14;
+    var cbSeqOnly = encFlagsRow.add("checkbox", undefined, "Image sequences only");
     cbSeqOnly.value   = initEncodeSeqOnly;
     cbSeqOnly.helpTip = "When enabled, post-render encoding is only applied to image sequence outputs.\n"
                       + "Movie outputs (MOV, MP4, etc.) are skipped.";
-
-    // Separate batch option
-    var cbSepBatch = encP.add("checkbox", undefined, "Submit encode as separate batch");
+    var cbSepBatch = encFlagsRow.add("checkbox", undefined, "Submit as separate batch");
     cbSepBatch.value   = initEncodeSeparateBatch;
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
@@ -908,15 +835,76 @@
     };
 
 
+    // ── Image Sequence Handling ───────────────────────────────────────────────
+
+    var seqP = renderTab.add("panel", undefined, "Image Sequence Handling");
+    seqP.orientation   = "column";
+    seqP.alignChildren = ["fill", "top"];
+    seqP.margins       = [10, 16, 10, 8];
+    seqP.spacing       = 6;
+
+    var modeRow = makeRow(seqP);
+    addLabel(modeRow, "Mode");
+    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Batch"]);
+    ddSeqMode.alignment = ["fill", "center"];
+    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
+                        + "each skipping frames claimed by others.\n"
+                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
+                        + "Batch: frame range split into N hard-assigned slices,\n"
+                        + "one Deadline job per slice. No Skip Existing Files required.";
+    ddSeqMode.selection = 0;
+    if (initSeqMode == "batch") ddSeqMode.selection = 1;
+
+    var taskRow = makeRow(seqP);
+    addLabel(taskRow, "Task count");
+    var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
+    etTaskCount.size     = [52, 20];
+    etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
+
+    // Grey note appended to panel title when no image sequences are queued
+    var stSeqNote = seqP.add("statictext", undefined, "No image sequences in queue.");
+    stSeqNote.alignment = ["fill", "center"];
+    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
+        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
+    stSeqNote.visible = false;
+
+    function updateSeqPanel() {
+        var hasSeq = hasImageSequences();
+        stSeqNote.visible    = !hasSeq;
+        modeRow.visible      = hasSeq;
+        taskRow.visible      = hasSeq;
+        ddSeqMode.enabled    = hasSeq;
+        etTaskCount.enabled  = hasSeq;
+    }
+
+    function getSeqModeKey() {
+        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
+        return "mmr";
+    }
+
+    ddSeqMode.onChange = function() {
+        initSeqMode = getSeqModeKey();
+        setIniSetting("SeqMode", initSeqMode);
+        updateSeqPanel();
+        reloadQueue();
+    };
+    etTaskCount.onChange = function() {
+        this.text = clampValue(parseInt(this.text), 1, 20) + "";
+        initMMRTaskCount = parseInt(this.text);
+        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
+        reloadQueue();
+    };
+
+
     // ── Error Handling ────────────────────────────────────────────────────────
 
     var errP = renderTab.add("panel", undefined, "Error Handling");
-    errP.orientation   = "column";
-    errP.alignChildren = ["fill", "top"];
+    errP.orientation   = "row";
+    errP.alignChildren = ["left", "center"];
     errP.margins       = [10, 16, 10, 8];
-    errP.spacing       = 6;
+    errP.spacing       = 14;
 
-    var cbMissing = errP.add("checkbox", undefined, "Continue on missing footage");
+    var cbMissing = errP.add("checkbox", undefined, "Missing footage");
     cbMissing.value   = initMissingFootage;
     cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
     cbMissing.onClick = function() {
@@ -924,7 +912,7 @@
         setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
     };
 
-    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effect references");
+    var cbIgnoreFx = errP.add("checkbox", undefined, "Missing effects");
     cbIgnoreFx.value   = initIgnoreMissingFx;
     cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
     cbIgnoreFx.onClick = function() {
@@ -997,13 +985,6 @@
         setIniSetting("Comment", initComment);
     };
 
-    var cbSuspended = detP.add("checkbox", undefined, "Submit as suspended");
-    cbSuspended.value = initSubmitSuspended;
-    cbSuspended.onClick = function() {
-        initSubmitSuspended = cbSuspended.value;
-        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
-    };
-
     var ojcRow = makeRow(detP);
     addLabel(ojcRow, "On job complete");
     var ddOnJobComplete = ojcRow.add("dropdownlist", undefined, ["Nothing", "Archive", "Delete"]);
@@ -1018,6 +999,13 @@
     ddOnJobComplete.onChange = function() {
         initOnJobComplete = ddOnJobComplete.selection ? ddOnJobComplete.selection.text : "Nothing";
         setIniSetting("OnJobComplete", initOnJobComplete);
+    };
+
+    var cbSuspended = detP.add("checkbox", undefined, "Submit as suspended");
+    cbSuspended.value = initSubmitSuspended;
+    cbSuspended.onClick = function() {
+        initSubmitSuspended = cbSuspended.value;
+        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
     };
 
 
@@ -1077,7 +1065,7 @@
             poolList = pools;
             stDeadlinePath.text = getDeadlineExePath();
             isConnected = true;
-            stDlConn.text = "Connected \u2014 " + pools.length + " pools";
+            stDlConn.text = "Connected to Deadline AE pool";
             stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
                 stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
         } catch (e) {
