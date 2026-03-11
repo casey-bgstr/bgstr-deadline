@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.6";
+    var SCRIPT_VERSION = "v0.6.7";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -749,13 +749,6 @@
     etTaskCount.size     = [52, 20];
     etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
 
-    // Note shown when no image sequences are queued — left-justified
-    var stSeqNote = seqP.add("statictext", undefined, "No image sequences in queue.");
-    stSeqNote.alignment = ["left", "top"];
-    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
-        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
-    stSeqNote.visible = false;
-
     function updateSeqPanel() {
         var hasSeq = hasImageSequences();
         stSeqNote.visible    = !hasSeq;
@@ -914,6 +907,14 @@
         initIgnoreMissingFx = cbIgnoreFx.value;
         setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
     };
+
+    // Note shown at bottom of Render tab when no image sequences are queued
+    var stSeqNote = renderTab.add("statictext", undefined, "No image sequences in queue.");
+    stSeqNote.alignment = ["center", "top"];
+    stSeqNote.justify   = "center";
+    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
+        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
+    stSeqNote.visible = false;
 
 
     // ══════════════════════════════════════════════════════════════════════════
