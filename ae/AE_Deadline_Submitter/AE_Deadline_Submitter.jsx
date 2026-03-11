@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.3";
+    var SCRIPT_VERSION = "v0.6.4";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -237,7 +237,6 @@
         setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
         setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
         setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
-        setIniSetting("EncodeSeqOnly",       toBooleanString(initEncodeSeqOnly));
     }
 
 
@@ -263,7 +262,6 @@
     var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
     var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
     var initEncodeSeparateBatch = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
-    var initEncodeSeqOnly      = parseBool(getIniSetting("EncodeSeqOnly",      "true"));
 
     // Pool is hardcoded
     var POOL = "ae";
@@ -449,7 +447,7 @@
 
             var outputPath     = rq.outputModule(1).file.fsName;
             var outputFilename = getOutputFilename(outputPath);
-            var encodeLabel    = (!isMovie && initEncodeEnabled) ? initEncodePreset : "\u2014";
+            var encodeLabel    = (!isMovie && initEncodeEnabled) ? "\u2713" : "\u2014";
 
             if (!isMovie && seqMode == "batch") {
                 var totalFrames   = ef - sf + 1;
@@ -484,7 +482,7 @@
                     });
                 }
             } else {
-                var mode = isMovie ? "Movie" : ("MMR \u00d7" + taskCount);
+                var mode = isMovie ? "Single" : ("MMR \u00d7" + taskCount);
 
                 items.push({
                     rqIndex:          i,
@@ -605,10 +603,10 @@
     queueP.spacing       = 4;
 
     var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 5,
+        numberOfColumns: 6,
         showHeaders:     true,
-        columnTitles:    ["#", "Filename", "Frames", "Mode", "Encode"],
-        columnWidths:    [24, 170, 60, 64, 110]
+        columnTitles:    ["#", "Comp", "Frames", "Type", "Submit", "Encode"],
+        columnWidths:    [24, 140, 60, 38, 70, 50]
     });
     queueList.alignment     = ["fill", "fill"];
     queueList.preferredSize = [-1, 180];
@@ -630,10 +628,11 @@
         for (var i = 0; i < rows.length; i++) {
             var d  = rows[i];
             var li = queueList.add("item", (i + 1) + "");
-            li.subItems[0].text = d.outputFilename;
+            li.subItems[0].text = d.compName;
             li.subItems[1].text = d.compStartFrame + "-" + d.compEndFrame;
-            li.subItems[2].text = d.mode;
-            li.subItems[3].text = d.encodeLabel;
+            li.subItems[2].text = d.isMovie ? "MOV" : "IMG";
+            li.subItems[3].text = d.mode;
+            li.subItems[4].text = d.encodeLabel;
         }
 
         if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
@@ -759,8 +758,6 @@
     function updateSeqPanel() {
         var hasSeq = hasImageSequences();
         stSeqNote.visible    = !hasSeq;
-        modeRow.visible      = hasSeq;
-        taskRow.visible      = hasSeq;
         ddSeqMode.enabled    = hasSeq;
         etTaskCount.enabled  = hasSeq;
     }
@@ -784,9 +781,9 @@
     };
 
 
-    // ── Post-Render ───────────────────────────────────────────────────────────
+    // ── Image Sequence Encoding ──────────────────────────────────────────────
 
-    var encP = renderTab.add("panel", undefined, "Post-Render");
+    var encP = renderTab.add("panel", undefined, "Image Sequence Encoding");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
@@ -795,7 +792,7 @@
     // Enable checkbox at top
     var cbEncEnable = encP.add("checkbox", undefined, "Enable post-render encoding");
     cbEncEnable.value   = initEncodeEnabled;
-    cbEncEnable.helpTip = "Submit an ffmpeg encode job that fires after each AE render completes.";
+    cbEncEnable.helpTip = "Submit an ffmpeg encode job that fires after each image sequence render completes.";
 
     // Codec dropdown
     var codecRow = makeRow(encP);
@@ -837,14 +834,8 @@
         if (folder) etDestPath.text = folder.fsName;
     };
 
-    // Checkboxes row — Image sequences only + Submit as separate batch
-    var encFlagsRow = makeRow(encP);
-    encFlagsRow.spacing = 14;
-    var cbSeqOnly = encFlagsRow.add("checkbox", undefined, "Image sequences only");
-    cbSeqOnly.value   = initEncodeSeqOnly;
-    cbSeqOnly.helpTip = "When enabled, post-render encoding is only applied to image sequence outputs.\n"
-                      + "Movie outputs (MOV, MP4, etc.) are skipped.";
-    var cbSepBatch = encFlagsRow.add("checkbox", undefined, "Submit as separate batch");
+    // Submit as separate batch
+    var cbSepBatch = encP.add("checkbox", undefined, "Submit as separate batch");
     cbSepBatch.value   = initEncodeSeparateBatch;
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
@@ -857,7 +848,6 @@
         rbHalf.enabled         = enabled;
         etDestPath.enabled     = enabled;
         btnDestBrowse.enabled  = enabled;
-        cbSeqOnly.enabled      = enabled;
         cbSepBatch.enabled     = enabled;
     }
 
@@ -889,10 +879,6 @@
         initEncodeOutputPath = trim(etDestPath.text);
         saveEncodeSettings();
     };
-    cbSeqOnly.onClick = function() {
-        initEncodeSeqOnly = cbSeqOnly.value;
-        saveEncodeSettings();
-    };
     cbSepBatch.onClick = function() {
         initEncodeSeparateBatch = cbSepBatch.value;
         saveEncodeSettings();
@@ -907,7 +893,7 @@
     errP.margins       = [10, 16, 10, 8];
     errP.spacing       = 14;
 
-    var cbMissing = errP.add("checkbox", undefined, "Missing footage");
+    var cbMissing = errP.add("checkbox", undefined, "Ignore missing footage");
     cbMissing.value   = initMissingFootage;
     cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
     cbMissing.onClick = function() {
@@ -915,7 +901,7 @@
         setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
     };
 
-    var cbIgnoreFx = errP.add("checkbox", undefined, "Missing effects");
+    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
     cbIgnoreFx.value   = initIgnoreMissingFx;
     cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
     cbIgnoreFx.onClick = function() {
@@ -1348,13 +1334,8 @@
             if (renderResult.indexOf("Result=Success") >= 0) {
                 numOK++;
 
-                // Encode: check seq-only flag — skip movie items when enabled
-                var shouldEncode = initEncodeEnabled;
-                if (shouldEncode && initEncodeSeqOnly && d.isMovie) shouldEncode = false;
-                if (shouldEncode && !initEncodeSeqOnly && d.isMovie) shouldEncode = true;
-                if (shouldEncode && !d.isMovie) shouldEncode = true;
-
-                if (shouldEncode) {
+                // Encode: image sequences only (movie items always skipped)
+                if (initEncodeEnabled && !d.isMovie) {
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         if (!encodeMap[d.outputPath]) {
