@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.5";
+    var SCRIPT_VERSION = "v0.6.6";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -24,6 +24,7 @@
     var itemData       = [];
     var statusLocked   = false;
     var jobNameDirty   = false;
+    var reloadBusy     = false;  // re-entrancy guard for scheduleTask tick
 
     var poolList = [];
 
@@ -1082,7 +1083,13 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function reloadQueue() {
+        // Re-entrancy guard — prevent stacked calls from scheduleTask
+        if (reloadBusy) return;
+        reloadBusy = true;
         try {
+            // Bail if AE is in a state where render queue access could hang
+            if (!app.project) { reloadBusy = false; return; }
+
             var prevCount = itemData.length;
             itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
 
@@ -1104,6 +1111,7 @@
                 + (m < 10 ? "0" : "") + m + ":"
                 + (s < 10 ? "0" : "") + s;
         } catch(e) {}
+        reloadBusy = false;
     }
 
 
@@ -1164,8 +1172,17 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function submitMain() {
+        // Lock out the reload tick for the entire submit operation
+        reloadBusy = true;
         statusLocked = false;
-        reloadQueue();
+
+        // One final queue read before submitting
+        try {
+            itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
+            refreshQueueList();
+        } catch(e) {}
+
+        try {
 
         if (!app.project)      { alert("A project must be open."); return; }
         if (!app.project.file) { alert("Save the project before submitting."); return; }
@@ -1379,6 +1396,10 @@
             setStatus(numOK + " submitted, " + failed + " failed.", "error");
         }
         statusLocked = true;
+
+        } finally {
+            reloadBusy = false;
+        }
     }
 
 
@@ -1394,6 +1415,7 @@
 
     app.__aeSubmitAutoConnect = function() {
         if (!initAutoConnect) { updateConnStatus(); return; }
+        reloadBusy = true;
         setStatus("Connecting to Deadline\u2026", "running");
         try {
             var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
@@ -1411,6 +1433,7 @@
             updateConnStatus();
             setStatus("Deadline failed to connect.", "error");
         }
+        reloadBusy = false;
     };
 
     app.scheduleTask(
