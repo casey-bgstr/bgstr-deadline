@@ -9,21 +9,21 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.6.0 — Tabbed layout: Submit / Render Settings / Deadline
+// v0.6.1 — Tab refinements
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.0";
+    var SCRIPT_VERSION = "v0.6.1";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
     var isConnected    = false;
     var itemData       = [];
     var statusLocked   = false;
-    var jobNameDirty   = false;   // true once the user manually edits the job name
+    var jobNameDirty   = false;
 
     var poolList = [];
 
@@ -235,34 +235,40 @@
         setIniSetting("EncodeEnabled",       toBooleanString(initEncodeEnabled));
         setIniSetting("EncodePreset",        initEncodePreset);
         setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
-        setIniSetting("EncodeOutputMode",    initEncodeOutputMode);
         setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
         setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
+        setIniSetting("EncodeSeqOnly",       toBooleanString(initEncodeSeqOnly));
     }
 
 
     // ── Load settings from INI ────────────────────────────────────────────────
 
     var initComment         = getIniSetting("Comment",         "");
-    var initPool            = getIniSetting("Pool",            "none");
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
+    var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
     var initSeqMode         = getIniSetting("SeqMode", "mmr");
     if (initSeqMode != "mmr" && initSeqMode != "batch") initSeqMode = "mmr";
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 1, 20);
+    var initOnJobComplete   = getIniSetting("OnJobComplete", "Nothing");
+    if (initOnJobComplete != "Nothing" && initOnJobComplete != "Archive" && initOnJobComplete != "Delete")
+        initOnJobComplete = "Nothing";
 
     var initEncodeEnabled      = parseBool(getIniSetting("EncodeEnabled",      "false"));
     var initEncodePreset       = getIniSetting("EncodePreset",       "ProRes 422 HQ");
     var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
-    var initEncodeOutputMode   = getIniSetting("EncodeOutputMode",   "same");
     var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
     var initEncodeSeparateBatch = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
+    var initEncodeSeqOnly      = parseBool(getIniSetting("EncodeSeqOnly",      "true"));
 
-    poolList = [initPool];
+    // Pool is hardcoded
+    var POOL = "ae";
+
+    poolList = [POOL];
 
 
     // ── Encode preset definitions ─────────────────────────────────────────────
@@ -393,6 +399,24 @@
         return r;
     }
 
+    // Count image sequence items currently queued
+    function hasImageSequences() {
+        if (!app.project) return false;
+        for (var i = 1; i <= app.project.renderQueue.numItems; i++) {
+            var rq = app.project.renderQueue.item(i);
+            if (rq.status != RQItemStatus.QUEUED) continue;
+            var isMovie = false;
+            for (var j = 1; j <= rq.numOutputModules; j++) {
+                var p   = rq.outputModule(j).file.fsName;
+                var dot = p.lastIndexOf(".");
+                var ext = dot >= 0 ? p.substring(dot + 1) : "";
+                if (IsMovieFormat(ext)) { isMovie = true; break; }
+            }
+            if (!isMovie) return true;
+        }
+        return false;
+    }
+
 
     // ── Queue introspection ───────────────────────────────────────────────────
 
@@ -501,47 +525,29 @@
     panel.margins       = 6;
 
 
-    // ── Toolbar: connection status + version ──────────────────────────────────
-
-    var toolbar = panel.add("group");
-    toolbar.orientation   = "row";
-    toolbar.alignChildren = ["left", "center"];
-    toolbar.alignment     = ["fill", "top"];
-    toolbar.spacing       = 6;
-    toolbar.margins       = [4, 2, 4, 0];
-
-    var stConn = toolbar.add("statictext", undefined, "Not Connected");
-    stConn.alignment = ["left", "center"];
-    stConn.graphics.foregroundColor = stConn.graphics.newPen(
-        stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
-
-    var tbSpacer = toolbar.add("group");
-    tbSpacer.alignment = ["fill", "center"];
-
-    var stVersion = toolbar.add("statictext", undefined, SCRIPT_VERSION);
-    stVersion.alignment = ["right", "center"];
-    stVersion.justify   = "right";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
-
-    function updateConnStatus() {
-        if (isConnected) {
-            stConn.text = "Connected";
-            stConn.graphics.foregroundColor = stConn.graphics.newPen(
-                stConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
-        } else {
-            stConn.text = "Not Connected";
-            stConn.graphics.foregroundColor = stConn.graphics.newPen(
-                stConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
-        }
-    }
-
-
     // ── Tabbed panel ──────────────────────────────────────────────────────────
 
     var tabPanel = panel.add("tabbedpanel");
     tabPanel.alignChildren = ["fill", "fill"];
     tabPanel.alignment     = ["fill", "fill"];
+
+
+    // ── Shared row helpers ────────────────────────────────────────────────────
+    var TAB_LABEL_SIZE = [100, 20];
+
+    function makeRow(parent) {
+        var g = parent.add("group");
+        g.orientation   = "row";
+        g.alignChildren = ["left", "center"];
+        g.alignment     = ["fill", "top"];
+        g.spacing       = 8;
+        return g;
+    }
+    function addLabel(g, text) {
+        var st = g.add("statictext", undefined, text);
+        st.size = TAB_LABEL_SIZE;
+        return st;
+    }
 
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -574,8 +580,6 @@
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
     jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<name> [RQ#]\".\nDefaults to the project filename. Edit to override.";
-
-    // Mark the name as user-edited so the reload tick won't overwrite it
     jobNameEdit.onChanging = function() { jobNameDirty = true; };
 
     var priRow = jobP.add("group");
@@ -636,7 +640,6 @@
             queueList.selection = selIdx;
     }
 
-    // Click a queue item to select it in AE's render queue panel
     queueList.onChange = function() {
         if (!this.selection) return;
         var d = itemData[this.selection.index];
@@ -671,11 +674,11 @@
     };
 
 
-    // ── Status bar ────────────────────────────────────────────────────────────
+    // ── Status bar (center) + version (right) ─────────────────────────────────
 
     var statusRow = submitTab.add("group");
     statusRow.orientation   = "row";
-    statusRow.alignChildren = ["center", "center"];
+    statusRow.alignChildren = ["left", "center"];
     statusRow.alignment     = ["fill", "top"];
     statusRow.margins       = [0, 0, 0, 0];
     statusRow.spacing       = 4;
@@ -685,6 +688,12 @@
     stStatus.justify   = "center";
     stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
         stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+
+    var stVersion = statusRow.add("statictext", undefined, SCRIPT_VERSION);
+    stVersion.alignment = ["right", "center"];
+    stVersion.justify   = "right";
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
+        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
 
     function setStatus(msg, state) {
         stStatus.text = msg;
@@ -713,23 +722,6 @@
     renderTab.spacing       = 6;
     renderTab.margins       = [8, 10, 8, 8];
 
-    // ── Shared row helpers (used in Render and Deadline tabs) ──────────────────
-    var TAB_LABEL_SIZE = [100, 20];
-
-    function makeRow(parent) {
-        var g = parent.add("group");
-        g.orientation   = "row";
-        g.alignChildren = ["left", "center"];
-        g.alignment     = ["fill", "top"];
-        g.spacing       = 8;
-        return g;
-    }
-    function addLabel(g, text) {
-        var st = g.add("statictext", undefined, text);
-        st.size = TAB_LABEL_SIZE;
-        return st;
-    }
-
 
     // ── Image Sequence Handling ───────────────────────────────────────────────
 
@@ -739,26 +731,61 @@
     seqP.margins       = [10, 16, 10, 8];
     seqP.spacing       = 6;
 
+    // Inline status for when no image sequences are queued
+    var stSeqNote = seqP.add("statictext", undefined, "No image sequences queued.");
+    stSeqNote.alignment = ["fill", "center"];
+    stSeqNote.justify   = "center";
+    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
+        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
+    stSeqNote.visible = false;
+
     var modeRow = makeRow(seqP);
     addLabel(modeRow, "Mode");
-    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["MMR", "Batch"]);
+    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Batch"]);
     ddSeqMode.alignment = ["fill", "center"];
-    ddSeqMode.helpTip   = "MMR: all workers render the full range simultaneously, each skipping frames claimed by others.\nRequires \"Skip Existing Files\" in Render Settings.\n\nBatch: frame range split into N hard-assigned slices, one Deadline job per slice.\nNo Skip Existing Files required. Cleaner failure isolation.";
+    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
+                        + "each skipping frames claimed by others.\n"
+                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
+                        + "Batch: frame range split into N hard-assigned slices,\n"
+                        + "one Deadline job per slice. No Skip Existing Files required.";
     ddSeqMode.selection = 0;
-    for (var i = 0; i < ddSeqMode.items.length; i++)
-        if (ddSeqMode.items[i].text.toLowerCase() == initSeqMode) { ddSeqMode.selection = i; break; }
+    if (initSeqMode == "batch") ddSeqMode.selection = 1;
 
     var taskRow = makeRow(seqP);
     addLabel(taskRow, "Task count");
     var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
     etTaskCount.size     = [52, 20];
     etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
-    etTaskCount.onChange  = function() { this.text = clampValue(parseInt(this.text), 1, 20) + ""; };
 
-    // Live-save seq settings when changed
+    // MMR warning — always visible when Multi-Machine Render is selected
+    var stMmrWarn = seqP.add("statictext", undefined,
+        "Multi-Machine Render requires \"Skip Existing Files\" enabled in each comp\u2019s Render Settings.");
+    stMmrWarn.alignment = ["fill", "center"];
+    stMmrWarn.graphics.foregroundColor = stMmrWarn.graphics.newPen(
+        stMmrWarn.graphics.PenType.SOLID_COLOR, [1.0, 0.7, 0.3], 1);
+
+    // Update seq controls enabled state + MMR warning visibility
+    function updateSeqPanel() {
+        var hasSeq = hasImageSequences();
+        stSeqNote.visible    = !hasSeq;
+        ddSeqMode.enabled    = hasSeq;
+        etTaskCount.enabled  = hasSeq;
+
+        // Show MMR warning only when MMR selected and image sequences exist
+        var isMmrMode = (ddSeqMode.selection && ddSeqMode.selection.index == 0);
+        stMmrWarn.visible = hasSeq && isMmrMode;
+    }
+
+    // Map display label back to internal seqMode key
+    function getSeqModeKey() {
+        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
+        return "mmr";
+    }
+
     ddSeqMode.onChange = function() {
-        initSeqMode = ddSeqMode.selection ? ddSeqMode.selection.text.toLowerCase() : initSeqMode;
+        initSeqMode = getSeqModeKey();
         setIniSetting("SeqMode", initSeqMode);
+        updateSeqPanel();
         reloadQueue();
     };
     etTaskCount.onChange = function() {
@@ -769,9 +796,9 @@
     };
 
 
-    // ── Post-Render Encoding ──────────────────────────────────────────────────
+    // ── Post-Render ───────────────────────────────────────────────────────────
 
-    var encP = renderTab.add("panel", undefined, "Post-Render Encoding");
+    var encP = renderTab.add("panel", undefined, "Post-Render");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
@@ -790,7 +817,6 @@
     var presetLabels = getPresetLabels();
     for (var i = 0; i < presetLabels.length; i++) ddCodec.add("item", presetLabels[i]);
 
-    // Select saved preset, or "None" if encoding is disabled
     ddCodec.selection = 0;
     if (initEncodeEnabled) {
         for (var i = 0; i < ddCodec.items.length; i++)
@@ -806,39 +832,27 @@
     rbHalf.value =  initEncodeHalf;
     rbHalf.helpTip = "Scales output to 50% via ffmpeg -vf scale=iw/2:ih/2.";
 
-    // Output destination
-    var outP = encP.add("panel", undefined, "Output");
-    outP.orientation   = "column";
-    outP.alignChildren = ["fill", "top"];
-    outP.margins       = [10, 16, 10, 8];
-    outP.spacing       = 6;
+    // Destination — empty = default (parent of sequence folder), filled = custom
+    var destRow = makeRow(encP);
+    addLabel(destRow, "Destination");
+    var etDestPath = destRow.add("edittext", undefined, initEncodeOutputPath);
+    etDestPath.alignment = ["fill", "center"];
+    etDestPath.helpTip   = "Leave empty to place the encoded file next to the image sequence folder (default).\n"
+                         + "Set a path to override the output destination for all encode jobs.";
+    var btnDestBrowse = destRow.add("button", undefined, "\u2026");
+    btnDestBrowse.size    = [28, 20];
+    btnDestBrowse.helpTip = "Browse for output folder.";
 
-    var rbSame   = outP.add("radiobutton", undefined, "Same folder as render output");
-    var rbCustom = outP.add("radiobutton", undefined, "Custom folder");
-    rbSame.value   = (initEncodeOutputMode == "same");
-    rbCustom.value = (initEncodeOutputMode == "custom");
-
-    var customRow = makeRow(outP);
-    var etCustomPath = customRow.add("edittext", undefined, initEncodeOutputPath);
-    etCustomPath.alignment = ["fill", "center"];
-    etCustomPath.helpTip   = "Destination folder for encoded files.";
-    var btnBrowse = customRow.add("button", undefined, "\u2026");
-    btnBrowse.size    = [28, 20];
-    btnBrowse.helpTip = "Browse for output folder.";
-
-    rbSame.onClick = function() {
-        etCustomPath.enabled = false;
-        btnBrowse.enabled    = false;
-    };
-    rbCustom.onClick = function() {
-        etCustomPath.enabled = true;
-        btnBrowse.enabled    = true;
-    };
-
-    btnBrowse.onClick = function() {
+    btnDestBrowse.onClick = function() {
         var folder = Folder.selectDialog("Select output folder for encoded files");
-        if (folder) etCustomPath.text = folder.fsName;
+        if (folder) etDestPath.text = folder.fsName;
     };
+
+    // Image sequences only checkbox
+    var cbSeqOnly = encP.add("checkbox", undefined, "Image sequences only");
+    cbSeqOnly.value   = initEncodeSeqOnly;
+    cbSeqOnly.helpTip = "When enabled, post-render encoding is only applied to image sequence outputs.\n"
+                      + "Movie outputs (MOV, MP4, etc.) are skipped.";
 
     // Separate batch option
     var cbSepBatch = encP.add("checkbox", undefined, "Submit encode as separate batch");
@@ -846,16 +860,15 @@
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
 
-    // Set initial enabled state based on encode selection
+    // Enable/disable encode sub-controls based on codec selection
     function updateEncodeControlsEnabled() {
         var enabled = (ddCodec.selection && ddCodec.selection.index > 0);
-        rbFull.enabled       = enabled;
-        rbHalf.enabled       = enabled;
-        rbSame.enabled       = enabled;
-        rbCustom.enabled     = enabled;
-        etCustomPath.enabled = enabled && rbCustom.value;
-        btnBrowse.enabled    = enabled && rbCustom.value;
-        cbSepBatch.enabled   = enabled;
+        rbFull.enabled         = enabled;
+        rbHalf.enabled         = enabled;
+        etDestPath.enabled     = enabled;
+        btnDestBrowse.enabled  = enabled;
+        cbSeqOnly.enabled      = enabled;
+        cbSepBatch.enabled     = enabled;
     }
 
     updateEncodeControlsEnabled();
@@ -881,20 +894,12 @@
         initEncodeHalf = true;
         saveEncodeSettings();
     };
-    rbSame.onClick = function() {
-        initEncodeOutputMode = "same";
-        etCustomPath.enabled = false;
-        btnBrowse.enabled    = false;
+    etDestPath.onChange = function() {
+        initEncodeOutputPath = trim(etDestPath.text);
         saveEncodeSettings();
     };
-    rbCustom.onClick = function() {
-        initEncodeOutputMode = "custom";
-        etCustomPath.enabled = true;
-        btnBrowse.enabled    = true;
-        saveEncodeSettings();
-    };
-    etCustomPath.onChange = function() {
-        initEncodeOutputPath = trim(etCustomPath.text);
+    cbSeqOnly.onClick = function() {
+        initEncodeSeqOnly = cbSeqOnly.value;
         saveEncodeSettings();
     };
     cbSepBatch.onClick = function() {
@@ -919,6 +924,14 @@
         setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
     };
 
+    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effect references");
+    cbIgnoreFx.value   = initIgnoreMissingFx;
+    cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
+    cbIgnoreFx.onClick = function() {
+        initIgnoreMissingFx = cbIgnoreFx.value;
+        setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
+    };
+
 
     // ══════════════════════════════════════════════════════════════════════════
     // ██  TAB 3 — DEADLINE
@@ -929,94 +942,6 @@
     deadlineTab.alignChildren = ["fill", "top"];
     deadlineTab.spacing       = 6;
     deadlineTab.margins       = [8, 10, 8, 8];
-
-
-    // ── Deadline Connection ───────────────────────────────────────────────────
-
-    var connP = deadlineTab.add("panel", undefined, "Connection");
-    connP.orientation   = "column";
-    connP.alignChildren = ["fill", "top"];
-    connP.margins       = [10, 16, 10, 8];
-    connP.spacing       = 6;
-
-    var connBtnRow = makeRow(connP);
-    var btnConnect = connBtnRow.add("button", undefined, "Connect");
-    btnConnect.size    = [80, 22];
-    btnConnect.helpTip = "Connect to Deadline and fetch available pools.";
-    var cbAutoConn = connBtnRow.add("checkbox", undefined, "Auto-Connect on startup");
-    cbAutoConn.value   = initAutoConnect;
-    cbAutoConn.helpTip = "Automatically connect to Deadline when the panel loads.";
-    var stDlConn = connBtnRow.add("statictext", undefined,
-        isConnected ? "Connected" : "Not connected");
-    stDlConn.alignment = ["fill", "center"];
-    stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
-        stDlConn.graphics.PenType.SOLID_COLOR,
-        isConnected ? [0.2, 0.8, 0.4] : [0.55, 0.55, 0.55], 1);
-
-    var stDeadlinePath = connP.add("statictext", undefined, getDeadlineExePath());
-    stDeadlinePath.alignment  = ["fill", "center"];
-    stDeadlinePath.helpTip    = "Resolved path to deadlinecommand.";
-    stDeadlinePath.graphics.foregroundColor = stDeadlinePath.graphics.newPen(
-        stDeadlinePath.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
-
-    // Pool dropdown — lives in Deadline tab
-    var poolRow = makeRow(connP);
-    addLabel(poolRow, "Pool");
-    var ddPool = poolRow.add("dropdownlist", undefined);
-    ddPool.alignment = ["fill", "center"];
-    for (var i = 0; i < poolList.length; i++) ddPool.add("item", poolList[i]);
-    if (ddPool.items.length == 0) ddPool.add("item", "none");
-    ddPool.selection = 0;
-    for (var i = 0; i < ddPool.items.length; i++)
-        if (ddPool.items[i].text == initPool) { ddPool.selection = i; break; }
-
-    ddPool.onChange = function() {
-        initPool = ddPool.selection ? ddPool.selection.text : initPool;
-        setIniSetting("Pool", initPool);
-    };
-
-    function repopulatePool() {
-        var sticky = initPool;
-        ddPool.removeAll();
-        for (var i = 0; i < poolList.length; i++) ddPool.add("item", poolList[i]);
-        if (ddPool.items.length == 0) ddPool.add("item", "none");
-        ddPool.selection = 0;
-        for (var i = 0; i < ddPool.items.length; i++)
-            if (ddPool.items[i].text == sticky) { ddPool.selection = i; break; }
-    }
-
-    btnConnect.onClick = function() {
-        btnConnect.enabled = false;
-        stDlConn.text = "Connecting\u2026";
-        stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
-            stDlConn.graphics.PenType.SOLID_COLOR, [0.4, 0.6, 1.0], 1);
-        try {
-            var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
-            var maxP  = parseInt(callDeadlineCommand("-getmaximumpriority"));
-            if (!isNaN(maxP) && maxP > 0) {
-                maximumPriority = maxP;
-                etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
-            }
-            poolList = pools;
-            repopulatePool();
-            stDeadlinePath.text = getDeadlineExePath();
-            isConnected = true;
-            stDlConn.text = "Connected \u2014 " + pools.length + " pools";
-            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
-                stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
-            updateConnStatus();
-        } catch (e) {
-            stDlConn.text = "Error: " + e.message;
-            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
-                stDlConn.graphics.PenType.SOLID_COLOR, [1.0, 0.3, 0.3], 1);
-        }
-        btnConnect.enabled = true;
-    };
-
-    cbAutoConn.onClick = function() {
-        initAutoConnect = cbAutoConn.value;
-        setIniSetting("AutoConnect", toBooleanString(initAutoConnect));
-    };
 
 
     // ── Workers ───────────────────────────────────────────────────────────────
@@ -1047,20 +972,11 @@
         setIniSetting("MachineList", initMachineList);
     };
 
-    var flagRow = makeRow(workP);
-    flagRow.spacing = 14;
-    var cbDenyList  = flagRow.add("checkbox", undefined, "Machine list is deny list");
+    var cbDenyList = workP.add("checkbox", undefined, "Machine list is deny list");
     cbDenyList.value  = initIsBlacklist;
     cbDenyList.onClick = function() {
         initIsBlacklist = cbDenyList.value;
         setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
-    };
-
-    var cbSuspended = flagRow.add("checkbox", undefined, "Submit as suspended");
-    cbSuspended.value = initSubmitSuspended;
-    cbSuspended.onClick = function() {
-        initSubmitSuspended = cbSuspended.value;
-        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
     };
 
 
@@ -1081,6 +997,102 @@
         setIniSetting("Comment", initComment);
     };
 
+    var cbSuspended = detP.add("checkbox", undefined, "Submit as suspended");
+    cbSuspended.value = initSubmitSuspended;
+    cbSuspended.onClick = function() {
+        initSubmitSuspended = cbSuspended.value;
+        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
+    };
+
+    var ojcRow = makeRow(detP);
+    addLabel(ojcRow, "On job complete");
+    var ddOnJobComplete = ojcRow.add("dropdownlist", undefined, ["Nothing", "Archive", "Delete"]);
+    ddOnJobComplete.alignment = ["fill", "center"];
+    ddOnJobComplete.helpTip   = "Action Deadline takes after a job finishes.\n"
+                              + "Nothing: job stays in queue.\n"
+                              + "Archive: job is moved to archive.\n"
+                              + "Delete: job is removed from queue.";
+    ddOnJobComplete.selection = 0;
+    for (var i = 0; i < ddOnJobComplete.items.length; i++)
+        if (ddOnJobComplete.items[i].text == initOnJobComplete) { ddOnJobComplete.selection = i; break; }
+    ddOnJobComplete.onChange = function() {
+        initOnJobComplete = ddOnJobComplete.selection ? ddOnJobComplete.selection.text : "Nothing";
+        setIniSetting("OnJobComplete", initOnJobComplete);
+    };
+
+
+    // ── Deadline Connection ───────────────────────────────────────────────────
+
+    var connP = deadlineTab.add("panel", undefined, "Connection");
+    connP.orientation   = "column";
+    connP.alignChildren = ["fill", "top"];
+    connP.margins       = [10, 16, 10, 8];
+    connP.spacing       = 6;
+
+    var connBtnRow = makeRow(connP);
+    var btnConnect = connBtnRow.add("button", undefined, "Connect");
+    btnConnect.size    = [80, 22];
+    btnConnect.helpTip = "Connect to Deadline and verify connectivity.";
+    var cbAutoConn = connBtnRow.add("checkbox", undefined, "Auto-Connect on startup");
+    cbAutoConn.value   = initAutoConnect;
+    cbAutoConn.helpTip = "Automatically connect to Deadline when the panel loads.";
+    var stDlConn = connBtnRow.add("statictext", undefined,
+        isConnected ? "Connected" : "Not connected");
+    stDlConn.alignment = ["fill", "center"];
+    stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+        stDlConn.graphics.PenType.SOLID_COLOR,
+        isConnected ? [0.2, 0.8, 0.4] : [0.55, 0.55, 0.55], 1);
+
+    var stDeadlinePath = connP.add("statictext", undefined, getDeadlineExePath());
+    stDeadlinePath.alignment  = ["fill", "center"];
+    stDeadlinePath.helpTip    = "Resolved path to deadlinecommand.";
+    stDeadlinePath.graphics.foregroundColor = stDeadlinePath.graphics.newPen(
+        stDeadlinePath.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
+
+    function updateConnStatus() {
+        // Update Deadline tab connection status
+        if (isConnected) {
+            stDlConn.text = "Connected";
+            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+                stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
+        } else {
+            stDlConn.text = "Not connected";
+            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+                stDlConn.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+        }
+    }
+
+    btnConnect.onClick = function() {
+        btnConnect.enabled = false;
+        stDlConn.text = "Connecting\u2026";
+        stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+            stDlConn.graphics.PenType.SOLID_COLOR, [0.4, 0.6, 1.0], 1);
+        try {
+            var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
+            var maxP  = parseInt(callDeadlineCommand("-getmaximumpriority"));
+            if (!isNaN(maxP) && maxP > 0) {
+                maximumPriority = maxP;
+                etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
+            }
+            poolList = pools;
+            stDeadlinePath.text = getDeadlineExePath();
+            isConnected = true;
+            stDlConn.text = "Connected \u2014 " + pools.length + " pools";
+            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+                stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
+        } catch (e) {
+            stDlConn.text = "Error: " + e.message;
+            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
+                stDlConn.graphics.PenType.SOLID_COLOR, [1.0, 0.3, 0.3], 1);
+        }
+        btnConnect.enabled = true;
+    };
+
+    cbAutoConn.onClick = function() {
+        initAutoConnect = cbAutoConn.value;
+        setIniSetting("AutoConnect", toBooleanString(initAutoConnect));
+    };
+
 
     // ── Set default tab ───────────────────────────────────────────────────────
     tabPanel.selection = submitTab;
@@ -1095,7 +1107,6 @@
             var prevCount = itemData.length;
             itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
 
-            // Only auto-update job name if the user hasn't manually edited it
             if (!jobNameDirty && app.project && app.project.file)
                 jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
 
@@ -1103,6 +1114,9 @@
 
             if (itemData.length != prevCount) statusLocked = false;
             if (!statusLocked) updateQueueStatus();
+
+            // Update image sequence panel enabled state
+            updateSeqPanel();
 
             var now = new Date();
             var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
@@ -1120,8 +1134,7 @@
 
     function submitEncodeJob(jobIds, d, batchName, pri) {
         var preset      = getPresetByLabel(initEncodePreset);
-        var outputDir   = (initEncodeOutputMode == "custom" && initEncodeOutputPath != "")
-                        ? initEncodeOutputPath : "";
+        var outputDir   = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
         var ffArgs      = buildFfmpegArgs(d, preset, initEncodeHalf, outputDir);
         var tf          = getTempFolder();
         var outDirForJob = outputDir != ""
@@ -1138,13 +1151,14 @@
         si.writeln("BatchName="       + batchName);
         si.writeln("Comment="         + initComment);
         si.writeln("Group=none");
-        si.writeln("Pool="            + initPool);
+        si.writeln("Pool="            + POOL);
         si.writeln("Priority="        + pri);
         si.writeln("Frames=0");
         si.writeln("ChunkSize=1");
         si.writeln("MachineLimit=1");
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
+        si.writeln("OnJobComplete="   + initOnJobComplete);
         si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
         if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
         si.close();
@@ -1206,7 +1220,7 @@
             if (!confirm("Project file is on a local drive. Farm workers may not be able to read it. Continue?"))
                 return;
 
-        if (initEncodeEnabled && initEncodeOutputMode == "custom" && initEncodeOutputPath != "") {
+        if (initEncodeEnabled && initEncodeOutputPath != "") {
             if (!Folder(initEncodeOutputPath).exists) {
                 if (!confirm("Custom encode output folder does not exist:\n" + initEncodeOutputPath + "\n\nContinue anyway?"))
                     return;
@@ -1226,7 +1240,6 @@
                     etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
                 }
                 poolList    = pools;
-                repopulatePool();
                 isConnected = true;
                 updateConnStatus();
             } catch (e) {
@@ -1268,7 +1281,6 @@
 
             var batch = sharedBatch;
 
-            // Job name — use user-edited name or project name
             var jobPrefix = trim(jobNameEdit.text) || pname;
             var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.isMmr)
@@ -1284,9 +1296,10 @@
             si.writeln("BatchName="     + batch);
             si.writeln("Comment="       + initComment);
             si.writeln("Group=none");
-            si.writeln("Pool="          + initPool);
+            si.writeln("Pool="          + POOL);
             si.writeln("Priority="      + pri);
             si.writeln("ConcurrentTasks=1");
+            si.writeln("OnJobComplete=" + initOnJobComplete);
             si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
             if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
 
@@ -1331,7 +1344,7 @@
             pi.writeln("ImageCachePercentage=100");
             pi.writeln("MaxMemoryPercentage=100");
             pi.writeln("IgnoreMissingLayerDependenciesErrors=false");
-            pi.writeln("IgnoreMissingEffectReferencesErrors=false");
+            pi.writeln("IgnoreMissingEffectReferencesErrors=" + toBooleanString(initIgnoreMissingFx));
             pi.writeln("FailOnWarnings=false");
             pi.writeln("OverrideFailOnExistingAEProcess=false");
             pi.writeln("FailOnExistingAEProcess=false");
@@ -1347,7 +1360,13 @@
             if (renderResult.indexOf("Result=Success") >= 0) {
                 numOK++;
 
-                if (initEncodeEnabled && !d.isMovie) {
+                // Encode: check seq-only flag — skip movie items when enabled
+                var shouldEncode = initEncodeEnabled;
+                if (shouldEncode && initEncodeSeqOnly && d.isMovie) shouldEncode = false;
+                if (shouldEncode && !initEncodeSeqOnly && d.isMovie) shouldEncode = true;
+                if (shouldEncode && !d.isMovie) shouldEncode = true;
+
+                if (shouldEncode) {
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         if (!encodeMap[d.outputPath]) {
@@ -1410,13 +1429,8 @@
                 etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
             }
             poolList    = pools;
-            repopulatePool();
             isConnected = true;
             updateConnStatus();
-            // Also update the Deadline tab connection label
-            stDlConn.text = "Connected \u2014 " + pools.length + " pools";
-            stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
-                stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
             statusLocked = false;
         } catch (e) {
             isConnected = false;
@@ -1447,6 +1461,7 @@
     refreshQueueList();
     updateQueueStatus();
     updateConnStatus();
+    updateSeqPanel();
 
     panel.layout.layout(true);
     panel.layout.resize();
