@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.4";
+    var SCRIPT_VERSION = "v0.6.5";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -760,6 +760,8 @@
         stSeqNote.visible    = !hasSeq;
         ddSeqMode.enabled    = hasSeq;
         etTaskCount.enabled  = hasSeq;
+        // Also update encode panel — greyed out when no image sequences
+        updateEncodeControlsEnabled();
     }
 
     function getSeqModeKey() {
@@ -789,25 +791,25 @@
     encP.margins       = [10, 16, 10, 8];
     encP.spacing       = 6;
 
-    // Enable checkbox at top
-    var cbEncEnable = encP.add("checkbox", undefined, "Enable post-render encoding");
-    cbEncEnable.value   = initEncodeEnabled;
-    cbEncEnable.helpTip = "Submit an ffmpeg encode job that fires after each image sequence render completes.";
-
-    // Codec dropdown
+    // Codec dropdown — "None" disables encoding
     var codecRow = makeRow(encP);
     addLabel(codecRow, "Codec");
     var ddCodec = codecRow.add("dropdownlist", undefined);
     ddCodec.alignment = ["fill", "center"];
-    ddCodec.helpTip   = "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
+    ddCodec.helpTip   = "Select a codec for post-render encoding, or \"None\" to disable.\n"
+                      + "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
                       + "H.264 outputs 8-bit .mp4 via libx264.";
 
+    ddCodec.add("item", "None");
     var presetLabels = getPresetLabels();
     for (var i = 0; i < presetLabels.length; i++) ddCodec.add("item", presetLabels[i]);
 
+    // Select saved preset, or "None" if encoding is disabled
     ddCodec.selection = 0;
-    for (var i = 0; i < ddCodec.items.length; i++)
-        if (ddCodec.items[i].text == initEncodePreset) { ddCodec.selection = i; break; }
+    if (initEncodeEnabled) {
+        for (var i = 0; i < ddCodec.items.length; i++)
+            if (ddCodec.items[i].text == initEncodePreset) { ddCodec.selection = i; break; }
+    }
 
     // Resolution radio
     var resRow = makeRow(encP);
@@ -840,29 +842,32 @@
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
 
-    // Enable/disable encode sub-controls based on enable checkbox
+    // Enable/disable encode sub-controls:
+    // - Entire panel greyed out when no image sequences in queue
+    // - Sub-controls greyed out when codec is "None"
     function updateEncodeControlsEnabled() {
-        var enabled = cbEncEnable.value;
-        ddCodec.enabled        = enabled;
-        rbFull.enabled         = enabled;
-        rbHalf.enabled         = enabled;
-        etDestPath.enabled     = enabled;
-        btnDestBrowse.enabled  = enabled;
-        cbSepBatch.enabled     = enabled;
+        var hasSeq      = hasImageSequences();
+        var codecActive = (ddCodec.selection && ddCodec.selection.index > 0);
+        var subEnabled  = hasSeq && codecActive;
+        ddCodec.enabled        = hasSeq;
+        rbFull.enabled         = subEnabled;
+        rbHalf.enabled         = subEnabled;
+        etDestPath.enabled     = subEnabled;
+        btnDestBrowse.enabled  = subEnabled;
+        cbSepBatch.enabled     = subEnabled;
     }
 
     updateEncodeControlsEnabled();
 
-    cbEncEnable.onClick = function() {
-        initEncodeEnabled = cbEncEnable.value;
-        updateEncodeControlsEnabled();
-        saveEncodeSettings();
-        reloadQueue();
-    };
-
     ddCodec.onChange = function() {
         var sel = ddCodec.selection;
-        if (sel) initEncodePreset = sel.text;
+        if (sel && sel.index > 0) {
+            initEncodeEnabled = true;
+            initEncodePreset  = sel.text;
+        } else {
+            initEncodeEnabled = false;
+        }
+        updateEncodeControlsEnabled();
         saveEncodeSettings();
         reloadQueue();
     };
