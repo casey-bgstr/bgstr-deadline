@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.2";
+    var SCRIPT_VERSION = "v0.6.3";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -456,7 +456,7 @@
                 var numSlices     = clampValue(taskCount, 1, totalFrames);
                 var sliceSize     = Math.floor(totalFrames / numSlices);
                 var remainder     = totalFrames % numSlices;
-                var modeLabel     = "Batch \u00d7" + numSlices;
+                var modeLabel     = "Split \u00d7" + numSlices;
 
                 for (var t = 0; t < numSlices; t++) {
                     var sliceSf = sf + (t * sliceSize);
@@ -723,6 +723,67 @@
     renderTab.margins       = [8, 10, 8, 8];
 
 
+    // ── Image Sequence Handling ───────────────────────────────────────────────
+
+    var seqP = renderTab.add("panel", undefined, "Image Sequence Handling");
+    seqP.orientation   = "column";
+    seqP.alignChildren = ["fill", "top"];
+    seqP.margins       = [10, 16, 10, 8];
+    seqP.spacing       = 6;
+
+    var modeRow = makeRow(seqP);
+    addLabel(modeRow, "Render method");
+    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Split Range"]);
+    ddSeqMode.alignment = ["fill", "center"];
+    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
+                        + "each skipping frames claimed by others.\n"
+                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
+                        + "Split Range: frame range divided into N hard-assigned slices,\n"
+                        + "one Deadline job per slice. No Skip Existing Files required.";
+    ddSeqMode.selection = 0;
+    if (initSeqMode == "batch") ddSeqMode.selection = 1;
+
+    var taskRow = makeRow(seqP);
+    addLabel(taskRow, "Task count");
+    var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
+    etTaskCount.size     = [52, 20];
+    etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
+
+    // Note shown when no image sequences are queued — left-justified
+    var stSeqNote = seqP.add("statictext", undefined, "No image sequences in queue.");
+    stSeqNote.alignment = ["left", "top"];
+    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
+        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
+    stSeqNote.visible = false;
+
+    function updateSeqPanel() {
+        var hasSeq = hasImageSequences();
+        stSeqNote.visible    = !hasSeq;
+        modeRow.visible      = hasSeq;
+        taskRow.visible      = hasSeq;
+        ddSeqMode.enabled    = hasSeq;
+        etTaskCount.enabled  = hasSeq;
+    }
+
+    function getSeqModeKey() {
+        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
+        return "mmr";
+    }
+
+    ddSeqMode.onChange = function() {
+        initSeqMode = getSeqModeKey();
+        setIniSetting("SeqMode", initSeqMode);
+        updateSeqPanel();
+        reloadQueue();
+    };
+    etTaskCount.onChange = function() {
+        this.text = clampValue(parseInt(this.text), 1, 20) + "";
+        initMMRTaskCount = parseInt(this.text);
+        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
+        reloadQueue();
+    };
+
+
     // ── Post-Render ───────────────────────────────────────────────────────────
 
     var encP = renderTab.add("panel", undefined, "Post-Render");
@@ -731,24 +792,25 @@
     encP.margins       = [10, 16, 10, 8];
     encP.spacing       = 6;
 
-    // Codec dropdown — "None" disables encoding
+    // Enable checkbox at top
+    var cbEncEnable = encP.add("checkbox", undefined, "Enable post-render encoding");
+    cbEncEnable.value   = initEncodeEnabled;
+    cbEncEnable.helpTip = "Submit an ffmpeg encode job that fires after each AE render completes.";
+
+    // Codec dropdown
     var codecRow = makeRow(encP);
     addLabel(codecRow, "Codec");
     var ddCodec = codecRow.add("dropdownlist", undefined);
     ddCodec.alignment = ["fill", "center"];
-    ddCodec.helpTip   = "Select a codec for post-render encoding, or \"None\" to disable.\n"
-                      + "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
+    ddCodec.helpTip   = "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
                       + "H.264 outputs 8-bit .mp4 via libx264.";
 
-    ddCodec.add("item", "None");
     var presetLabels = getPresetLabels();
     for (var i = 0; i < presetLabels.length; i++) ddCodec.add("item", presetLabels[i]);
 
     ddCodec.selection = 0;
-    if (initEncodeEnabled) {
-        for (var i = 0; i < ddCodec.items.length; i++)
-            if (ddCodec.items[i].text == initEncodePreset) { ddCodec.selection = i; break; }
-    }
+    for (var i = 0; i < ddCodec.items.length; i++)
+        if (ddCodec.items[i].text == initEncodePreset) { ddCodec.selection = i; break; }
 
     // Resolution radio
     var resRow = makeRow(encP);
@@ -787,9 +849,10 @@
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
 
-    // Enable/disable encode sub-controls based on codec selection
+    // Enable/disable encode sub-controls based on enable checkbox
     function updateEncodeControlsEnabled() {
-        var enabled = (ddCodec.selection && ddCodec.selection.index > 0);
+        var enabled = cbEncEnable.value;
+        ddCodec.enabled        = enabled;
         rbFull.enabled         = enabled;
         rbHalf.enabled         = enabled;
         etDestPath.enabled     = enabled;
@@ -800,15 +863,16 @@
 
     updateEncodeControlsEnabled();
 
+    cbEncEnable.onClick = function() {
+        initEncodeEnabled = cbEncEnable.value;
+        updateEncodeControlsEnabled();
+        saveEncodeSettings();
+        reloadQueue();
+    };
+
     ddCodec.onChange = function() {
         var sel = ddCodec.selection;
-        if (sel && sel.index > 0) {
-            initEncodeEnabled = true;
-            initEncodePreset  = sel.text;
-        } else {
-            initEncodeEnabled = false;
-        }
-        updateEncodeControlsEnabled();
+        if (sel) initEncodePreset = sel.text;
         saveEncodeSettings();
         reloadQueue();
     };
@@ -832,67 +896,6 @@
     cbSepBatch.onClick = function() {
         initEncodeSeparateBatch = cbSepBatch.value;
         saveEncodeSettings();
-    };
-
-
-    // ── Image Sequence Handling ───────────────────────────────────────────────
-
-    var seqP = renderTab.add("panel", undefined, "Image Sequence Handling");
-    seqP.orientation   = "column";
-    seqP.alignChildren = ["fill", "top"];
-    seqP.margins       = [10, 16, 10, 8];
-    seqP.spacing       = 6;
-
-    var modeRow = makeRow(seqP);
-    addLabel(modeRow, "Mode");
-    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Batch"]);
-    ddSeqMode.alignment = ["fill", "center"];
-    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
-                        + "each skipping frames claimed by others.\n"
-                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
-                        + "Batch: frame range split into N hard-assigned slices,\n"
-                        + "one Deadline job per slice. No Skip Existing Files required.";
-    ddSeqMode.selection = 0;
-    if (initSeqMode == "batch") ddSeqMode.selection = 1;
-
-    var taskRow = makeRow(seqP);
-    addLabel(taskRow, "Task count");
-    var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
-    etTaskCount.size     = [52, 20];
-    etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Batch). Clamped 1\u201320.";
-
-    // Grey note appended to panel title when no image sequences are queued
-    var stSeqNote = seqP.add("statictext", undefined, "No image sequences in queue.");
-    stSeqNote.alignment = ["fill", "center"];
-    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
-        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
-    stSeqNote.visible = false;
-
-    function updateSeqPanel() {
-        var hasSeq = hasImageSequences();
-        stSeqNote.visible    = !hasSeq;
-        modeRow.visible      = hasSeq;
-        taskRow.visible      = hasSeq;
-        ddSeqMode.enabled    = hasSeq;
-        etTaskCount.enabled  = hasSeq;
-    }
-
-    function getSeqModeKey() {
-        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
-        return "mmr";
-    }
-
-    ddSeqMode.onChange = function() {
-        initSeqMode = getSeqModeKey();
-        setIniSetting("SeqMode", initSeqMode);
-        updateSeqPanel();
-        reloadQueue();
-    };
-    etTaskCount.onChange = function() {
-        this.text = clampValue(parseInt(this.text), 1, 20) + "";
-        initMMRTaskCount = parseInt(this.text);
-        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
-        reloadQueue();
     };
 
 
@@ -934,14 +937,11 @@
 
     // ── Workers ───────────────────────────────────────────────────────────────
 
-    var workP = deadlineTab.add("panel", undefined, "Workers");
+    var workP = deadlineTab.add("panel", undefined, "Machine List");
     workP.orientation   = "column";
     workP.alignChildren = ["fill", "top"];
     workP.margins       = [10, 16, 10, 8];
     workP.spacing       = 6;
-
-    var machLabelRow = makeRow(workP);
-    machLabelRow.add("statictext", undefined, "Machine list");
 
     var machInputRow = makeRow(workP);
     var etMachList   = machInputRow.add("edittext", undefined, initMachineList);
@@ -1274,7 +1274,7 @@
             if (d.isMmr)
                 jn += " (MMR " + d.startFrame + "-" + d.endFrame + ")";
             else if (d.isBatchSlice)
-                jn += " (Batch " + (d.sliceIndex + 1) + "/" + d.taskCount
+                jn += " (Split " + (d.sliceIndex + 1) + "/" + d.taskCount
                     + " \u2014 frames " + d.startFrame + "-" + d.endFrame + ")";
 
             // ── JobInfo ────────────────────────────────────────────────────
