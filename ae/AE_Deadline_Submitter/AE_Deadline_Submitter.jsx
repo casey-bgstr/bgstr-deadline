@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -16,7 +16,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.7";
+    var SCRIPT_VERSION = "v0.6.8";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -585,6 +585,7 @@
     priRow.orientation   = "row";
     priRow.alignChildren = ["left", "center"];
     priRow.alignment     = ["fill", "top"];
+    priRow.spacing       = 4;
     var stPriLabel = priRow.add("statictext", undefined, "Priority");
     stPriLabel.size = [54, 20];
     var etPri = priRow.add("edittext", undefined, initPriority + "");
@@ -592,6 +593,19 @@
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
+    };
+
+    var stTaskLabel = priRow.add("statictext", undefined, "Tasks");
+    stTaskLabel.size    = [36, 20];
+    stTaskLabel.helpTip = "Number of machines assigned to each image sequence render.\nApplies to both Multi-Machine Render and Split Range modes.";
+    var etTaskCount = priRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
+    etTaskCount.size    = [40, 20];
+    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
+    etTaskCount.onChange = function() {
+        this.text = clampValue(parseInt(this.text), 1, 20) + "";
+        initMMRTaskCount = parseInt(this.text);
+        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
+        reloadQueue();
     };
 
 
@@ -743,17 +757,10 @@
     ddSeqMode.selection = 0;
     if (initSeqMode == "batch") ddSeqMode.selection = 1;
 
-    var taskRow = makeRow(seqP);
-    addLabel(taskRow, "Task count");
-    var etTaskCount = taskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
-    etTaskCount.size     = [52, 20];
-    etTaskCount.helpTip  = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
-
     function updateSeqPanel() {
         var hasSeq = hasImageSequences();
         stSeqNote.visible    = !hasSeq;
         ddSeqMode.enabled    = hasSeq;
-        etTaskCount.enabled  = hasSeq;
         // Also update encode panel — greyed out when no image sequences
         updateEncodeControlsEnabled();
     }
@@ -769,17 +776,11 @@
         updateSeqPanel();
         reloadQueue();
     };
-    etTaskCount.onChange = function() {
-        this.text = clampValue(parseInt(this.text), 1, 20) + "";
-        initMMRTaskCount = parseInt(this.text);
-        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
-        reloadQueue();
-    };
 
 
     // ── Image Sequence Encoding ──────────────────────────────────────────────
 
-    var encP = renderTab.add("panel", undefined, "Image Sequence Encoding");
+    var encP = renderTab.add("panel", undefined, "Compile Video");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
