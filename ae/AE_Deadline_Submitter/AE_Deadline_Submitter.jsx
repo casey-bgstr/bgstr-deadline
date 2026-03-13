@@ -1,4 +1,4 @@
-﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -9,14 +9,14 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.6.2 — Tab refinements
+// v0.7.0 — Remove auto-refresh tick; queue refreshes on load and via ⟳ button
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.6.8";
+    var SCRIPT_VERSION = "v0.7.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -24,7 +24,7 @@
     var itemData       = [];
     var statusLocked   = false;
     var jobNameDirty   = false;
-    var reloadBusy     = false;  // re-entrancy guard for scheduleTask tick
+    var reloadBusy     = false;  // re-entrancy guard — prevents submit from colliding with a manual refresh
 
     var poolList = [];
 
@@ -667,12 +667,16 @@
 
     var updateRow = queueP.add("group");
     updateRow.orientation   = "row";
-    updateRow.alignChildren = ["right", "center"];
+    updateRow.alignChildren = ["left", "center"];
     updateRow.alignment     = ["fill", "top"];
-    var stLastUpdate       = updateRow.add("statictext", undefined, "");
-    stLastUpdate.alignment = ["right", "center"];
+    var stLastUpdate = updateRow.add("statictext", undefined, "");
+    stLastUpdate.alignment = ["fill", "center"];
     stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
         stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
+    var btnRefresh = updateRow.add("button", undefined, "\u21ba");
+    btnRefresh.size    = [28, 20];
+    btnRefresh.helpTip = "Refresh from render queue.";
+    btnRefresh.onClick = function() { reloadQueue(); };
 
 
     // ── Submit button ─────────────────────────────────────────────────────────
@@ -780,7 +784,7 @@
 
     // ── Image Sequence Encoding ──────────────────────────────────────────────
 
-    var encP = renderTab.add("panel", undefined, "Compile Video");
+    var encP = renderTab.add("panel", undefined, "Image Sequence Encoding");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
@@ -1085,11 +1089,10 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function reloadQueue() {
-        // Re-entrancy guard — prevent stacked calls from scheduleTask
+        // Guard against a manual refresh firing mid-submit
         if (reloadBusy) return;
         reloadBusy = true;
         try {
-            // Bail if AE is in a state where render queue access could hang
             if (!app.project) { reloadBusy = false; return; }
 
             var prevCount = itemData.length;
@@ -1405,12 +1408,7 @@
     }
 
 
-    // ── Auto-reload render queue every second ─────────────────────────────────
-
-    app.__aeSubmitReload = reloadQueue;
-    var reloadTaskId = app.scheduleTask(
-        "try { if (typeof app.__aeSubmitReload === 'function') app.__aeSubmitReload(); } catch(e) {}",
-        1000, true);
+    // ── No auto-refresh tick — queue loads once on startup, then on ⟳ click ────
 
 
     // ── Auto-connect on load ──────────────────────────────────────────────────
@@ -1447,9 +1445,7 @@
 
     if (panel instanceof Window) {
         panel.onClose = function() {
-            app.cancelTask(reloadTaskId);
             if (app.__aeSubmitAutoConnect) delete app.__aeSubmitAutoConnect;
-            delete app.__aeSubmitReload;
         };
     }
 
