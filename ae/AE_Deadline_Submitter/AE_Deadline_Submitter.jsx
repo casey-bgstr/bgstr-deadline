@@ -9,7 +9,8 @@
 // Applies to image sequence items only; movie items are skipped silently.
 // ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
 //
-// v0.7.0 — Remove auto-refresh tick; queue refreshes on load and via ⟳ button
+// v0.7.0 — Removed auto-refreshing queue listbox; queue is read at submit time only.
+//           Manual refresh button on Submit tab updates seq/encode panel state.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -21,10 +22,7 @@
     var tempFolder     = "";
     var maximumPriority = 100;
     var isConnected    = false;
-    var itemData       = [];
-    var statusLocked   = false;
-    var jobNameDirty   = false;
-    var reloadBusy     = false;  // re-entrancy guard — prevents submit from colliding with a manual refresh
+    var reloadBusy     = false;  // double-click guard for submit
 
     var poolList = [];
 
@@ -398,25 +396,6 @@
         return r;
     }
 
-    // Count image sequence items currently queued
-    function hasImageSequences() {
-        if (!app.project) return false;
-        for (var i = 1; i <= app.project.renderQueue.numItems; i++) {
-            var rq = app.project.renderQueue.item(i);
-            if (rq.status != RQItemStatus.QUEUED) continue;
-            var isMovie = false;
-            for (var j = 1; j <= rq.numOutputModules; j++) {
-                var p   = rq.outputModule(j).file.fsName;
-                var dot = p.lastIndexOf(".");
-                var ext = dot >= 0 ? p.substring(dot + 1) : "";
-                if (IsMovieFormat(ext)) { isMovie = true; break; }
-            }
-            if (!isMovie) return true;
-        }
-        return false;
-    }
-
-
     // ── Queue introspection ───────────────────────────────────────────────────
 
     function collectQueueItems(seqMode, taskCount) {
@@ -556,7 +535,7 @@
     var submitTab = tabPanel.add("tab", undefined, "Submit");
     submitTab.orientation   = "column";
     submitTab.alignChildren = ["fill", "top"];
-    submitTab.spacing       = 4;
+    submitTab.spacing       = 6;
     submitTab.margins       = [8, 10, 8, 8];
 
 
@@ -578,8 +557,7 @@
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
-    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<name> [RQ#]\".\nDefaults to the project filename. Edit to override.";
-    jobNameEdit.onChanging = function() { jobNameDirty = true; };
+    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<n> [RQ#]\".\nDefaults to the project filename. Edit to override.";
 
     var priRow = jobP.add("group");
     priRow.orientation   = "row";
@@ -595,155 +573,10 @@
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
 
-    var stTaskLabel = priRow.add("statictext", undefined, "Tasks");
-    stTaskLabel.size    = [36, 20];
-    stTaskLabel.helpTip = "Number of machines assigned to each image sequence render.\nApplies to both Multi-Machine Render and Split Range modes.";
-    var etTaskCount = priRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
-    etTaskCount.size    = [40, 20];
-    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
-    etTaskCount.onChange = function() {
-        this.text = clampValue(parseInt(this.text), 1, 20) + "";
-        initMMRTaskCount = parseInt(this.text);
-        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
-        reloadQueue();
-    };
 
+    // ── Image Sequence panel ──────────────────────────────────────────────────
 
-    // ── Queue panel ───────────────────────────────────────────────────────────
-
-    var queueP = submitTab.add("panel", undefined, "Queue");
-    queueP.orientation   = "column";
-    queueP.alignChildren = ["fill", "top"];
-    queueP.margins       = [10, 16, 10, 8];
-    queueP.spacing       = 4;
-
-    var queueList = queueP.add("listbox", undefined, undefined, {
-        numberOfColumns: 6,
-        showHeaders:     true,
-        columnTitles:    ["#", "Comp", "Frames", "Type", "Submit", "Encode"],
-        columnWidths:    [24, 140, 60, 38, 70, 50]
-    });
-    queueList.alignment     = ["fill", "fill"];
-    queueList.preferredSize = [-1, 180];
-
-    function refreshQueueList() {
-        var selIdx = queueList.selection ? queueList.selection.index : undefined;
-        queueList.removeAll();
-
-        var seen   = {};
-        var rows   = [];
-        for (var i = 0; i < itemData.length; i++) {
-            var d = itemData[i];
-            if (!seen[d.rqIndex]) {
-                seen[d.rqIndex] = true;
-                rows.push(d);
-            }
-        }
-
-        for (var i = 0; i < rows.length; i++) {
-            var d  = rows[i];
-            var li = queueList.add("item", (i + 1) + "");
-            li.subItems[0].text = d.compName;
-            li.subItems[1].text = d.compStartFrame + "-" + d.compEndFrame;
-            li.subItems[2].text = d.isMovie ? "MOV" : "IMG";
-            li.subItems[3].text = d.mode;
-            li.subItems[4].text = d.encodeLabel;
-        }
-
-        if (selIdx != undefined && selIdx >= 0 && selIdx < rows.length)
-            queueList.selection = selIdx;
-    }
-
-    queueList.onChange = function() {
-        if (!this.selection) return;
-        var d = itemData[this.selection.index];
-        if (!d) return;
-        try {
-            app.project.renderQueue.showWindow(true);
-            var rqItem = app.project.renderQueue.item(d.rqIndex);
-            if (rqItem) rqItem.comp.selected = true;
-        } catch(e) {}
-    };
-
-    var updateRow = queueP.add("group");
-    updateRow.orientation   = "row";
-    updateRow.alignChildren = ["left", "center"];
-    updateRow.alignment     = ["fill", "top"];
-    var stLastUpdate = updateRow.add("statictext", undefined, "");
-    stLastUpdate.alignment = ["fill", "center"];
-    stLastUpdate.graphics.foregroundColor = stLastUpdate.graphics.newPen(
-        stLastUpdate.graphics.PenType.SOLID_COLOR, [0.4, 0.4, 0.4], 1);
-    var btnRefresh = updateRow.add("button", undefined, "\u21ba");
-    btnRefresh.size    = [28, 20];
-    btnRefresh.helpTip = "Refresh from render queue.";
-    btnRefresh.onClick = function() { reloadQueue(); };
-
-
-    // ── Submit button ─────────────────────────────────────────────────────────
-
-    var btnSubmit = submitTab.add("button", undefined, "Submit to Deadline");
-    btnSubmit.alignment = ["fill", "top"];
-    btnSubmit.helpTip   = "Save project and submit all queued render queue items to Deadline.";
-    btnSubmit.onClick   = function() {
-        try { submitMain(); } catch (e) {
-            setStatus("Submit error: " + e.message, "error");
-            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
-        }
-    };
-
-
-    // ── Status bar (center) + version (right) ─────────────────────────────────
-
-    var statusRow = submitTab.add("group");
-    statusRow.orientation   = "row";
-    statusRow.alignChildren = ["left", "center"];
-    statusRow.alignment     = ["fill", "top"];
-    statusRow.margins       = [0, 0, 0, 0];
-    statusRow.spacing       = 4;
-
-    var stStatus = statusRow.add("statictext", undefined, "");
-    stStatus.alignment = ["fill", "center"];
-    stStatus.justify   = "center";
-    stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
-        stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
-
-    var stVersion = statusRow.add("statictext", undefined, SCRIPT_VERSION);
-    stVersion.alignment = ["right", "center"];
-    stVersion.justify   = "right";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
-
-    function setStatus(msg, state) {
-        stStatus.text = msg;
-        var col;
-        if      (state == "running") col = [0.4,  0.6,  1.0 ];
-        else if (state == "success") col = [0.2,  0.8,  0.4 ];
-        else if (state == "error")   col = [1.0,  0.3,  0.3 ];
-        else                         col = [0.55, 0.55, 0.55];
-        stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
-            stStatus.graphics.PenType.SOLID_COLOR, col, 1);
-    }
-
-    function updateQueueStatus() {
-        var n = itemData.length;
-        setStatus(n + (n == 1 ? " item queued." : " items queued."), "idle");
-    }
-
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // ██  TAB 2 — RENDER SETTINGS
-    // ══════════════════════════════════════════════════════════════════════════
-
-    var renderTab = tabPanel.add("tab", undefined, "Render");
-    renderTab.orientation   = "column";
-    renderTab.alignChildren = ["fill", "top"];
-    renderTab.spacing       = 6;
-    renderTab.margins       = [8, 10, 8, 8];
-
-
-    // ── Image Sequence Handling ───────────────────────────────────────────────
-
-    var seqP = renderTab.add("panel", undefined, "Image Sequence Handling");
+    var seqP = submitTab.add("panel", undefined, "Image Sequence");
     seqP.orientation   = "column";
     seqP.alignChildren = ["fill", "top"];
     seqP.margins       = [10, 16, 10, 8];
@@ -761,13 +594,17 @@
     ddSeqMode.selection = 0;
     if (initSeqMode == "batch") ddSeqMode.selection = 1;
 
-    function updateSeqPanel() {
-        var hasSeq = hasImageSequences();
-        stSeqNote.visible    = !hasSeq;
-        ddSeqMode.enabled    = hasSeq;
-        // Also update encode panel — greyed out when no image sequences
-        updateEncodeControlsEnabled();
-    }
+    var tasksRow = makeRow(seqP);
+    addLabel(tasksRow, "Tasks");
+    var etTaskCount = tasksRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
+    etTaskCount.size    = [40, 20];
+    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
+    etTaskCount.onChange = function() {
+        this.text = clampValue(parseInt(this.text), 1, 20) + "";
+        initMMRTaskCount = parseInt(this.text);
+        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
+    };
+
 
     function getSeqModeKey() {
         if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
@@ -777,14 +614,13 @@
     ddSeqMode.onChange = function() {
         initSeqMode = getSeqModeKey();
         setIniSetting("SeqMode", initSeqMode);
-        updateSeqPanel();
-        reloadQueue();
     };
 
 
-    // ── Image Sequence Encoding ──────────────────────────────────────────────
 
-    var encP = renderTab.add("panel", undefined, "Image Sequence Encoding");
+    // ── Compile Movie panel ───────────────────────────────────────────────────
+
+    var encP = submitTab.add("panel", undefined, "Compile Movie");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
@@ -841,22 +677,7 @@
     cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
                        + "When off, encode jobs share the same batch as the AE render jobs.";
 
-    // Enable/disable encode sub-controls:
-    // - Entire panel greyed out when no image sequences in queue
-    // - Sub-controls greyed out when codec is "None"
-    function updateEncodeControlsEnabled() {
-        var hasSeq      = hasImageSequences();
-        var codecActive = (ddCodec.selection && ddCodec.selection.index > 0);
-        var subEnabled  = hasSeq && codecActive;
-        ddCodec.enabled        = hasSeq;
-        rbFull.enabled         = subEnabled;
-        rbHalf.enabled         = subEnabled;
-        etDestPath.enabled     = subEnabled;
-        btnDestBrowse.enabled  = subEnabled;
-        cbSepBatch.enabled     = subEnabled;
-    }
 
-    updateEncodeControlsEnabled();
 
     ddCodec.onChange = function() {
         var sel = ddCodec.selection;
@@ -866,9 +687,7 @@
         } else {
             initEncodeEnabled = false;
         }
-        updateEncodeControlsEnabled();
         saveEncodeSettings();
-        reloadQueue();
     };
 
     rbFull.onClick = function() {
@@ -889,53 +708,66 @@
     };
 
 
-    // ── Error Handling ────────────────────────────────────────────────────────
+    // ── Submit button ─────────────────────────────────────────────────────────
 
-    var errP = renderTab.add("panel", undefined, "Error Handling");
-    errP.orientation   = "row";
-    errP.alignChildren = ["left", "center"];
-    errP.margins       = [10, 16, 10, 8];
-    errP.spacing       = 14;
-
-    var cbMissing = errP.add("checkbox", undefined, "Ignore missing footage");
-    cbMissing.value   = initMissingFootage;
-    cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
-    cbMissing.onClick = function() {
-        initMissingFootage = cbMissing.value;
-        setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
+    var btnSubmit = submitTab.add("button", undefined, "Submit to Deadline");
+    btnSubmit.alignment = ["fill", "top"];
+    btnSubmit.helpTip   = "Submit all queued render queue items to Deadline.";
+    btnSubmit.onClick   = function() {
+        try { submitMain(); } catch (e) {
+            setStatus("Submit error: " + e.message, "error");
+            alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
+        }
     };
 
-    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
-    cbIgnoreFx.value   = initIgnoreMissingFx;
-    cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
-    cbIgnoreFx.onClick = function() {
-        initIgnoreMissingFx = cbIgnoreFx.value;
-        setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
-    };
 
-    // Note shown at bottom of Render tab when no image sequences are queued
-    var stSeqNote = renderTab.add("statictext", undefined, "No image sequences in queue.");
-    stSeqNote.alignment = ["center", "top"];
-    stSeqNote.justify   = "center";
-    stSeqNote.graphics.foregroundColor = stSeqNote.graphics.newPen(
-        stSeqNote.graphics.PenType.SOLID_COLOR, [0.5, 0.5, 0.5], 1);
-    stSeqNote.visible = false;
+    // ── Status bar (center) + version (right) ─────────────────────────────────
+
+    var statusRow = submitTab.add("group");
+    statusRow.orientation   = "row";
+    statusRow.alignChildren = ["left", "center"];
+    statusRow.alignment     = ["fill", "top"];
+    statusRow.margins       = [0, 0, 0, 0];
+    statusRow.spacing       = 4;
+
+    var stStatus = statusRow.add("statictext", undefined, "");
+    stStatus.alignment = ["fill", "center"];
+    stStatus.justify   = "center";
+    stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
+        stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
+
+    var stVersion = statusRow.add("statictext", undefined, SCRIPT_VERSION);
+    stVersion.alignment = ["right", "center"];
+    stVersion.justify   = "right";
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
+        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
+
+    function setStatus(msg, state) {
+        stStatus.text = msg;
+        var col;
+        if      (state == "running") col = [0.4,  0.6,  1.0 ];
+        else if (state == "success") col = [0.2,  0.8,  0.4 ];
+        else if (state == "error")   col = [1.0,  0.3,  0.3 ];
+        else                         col = [0.55, 0.55, 0.55];
+        stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
+            stStatus.graphics.PenType.SOLID_COLOR, col, 1);
+    }
 
 
     // ══════════════════════════════════════════════════════════════════════════
-    // ██  TAB 3 — DEADLINE
+    // ██  TAB 2 — SETTINGS
     // ══════════════════════════════════════════════════════════════════════════
 
-    var deadlineTab = tabPanel.add("tab", undefined, "Deadline");
-    deadlineTab.orientation   = "column";
-    deadlineTab.alignChildren = ["fill", "top"];
-    deadlineTab.spacing       = 6;
-    deadlineTab.margins       = [8, 10, 8, 8];
+    var settingsTab = tabPanel.add("tab", undefined, "Settings");
+    settingsTab.orientation   = "column";
+    settingsTab.alignChildren = ["fill", "top"];
+    settingsTab.spacing       = 6;
+    settingsTab.margins       = [8, 10, 8, 8];
 
 
-    // ── Workers ───────────────────────────────────────────────────────────────
+    // ── Machine List ──────────────────────────────────────────────────────────
 
-    var workP = deadlineTab.add("panel", undefined, "Machine List");
+    var workP = settingsTab.add("panel", undefined, "Machine List");
     workP.orientation   = "column";
     workP.alignChildren = ["fill", "top"];
     workP.margins       = [10, 16, 10, 8];
@@ -968,7 +800,7 @@
 
     // ── Job Details ───────────────────────────────────────────────────────────
 
-    var detP = deadlineTab.add("panel", undefined, "Job Details");
+    var detP = settingsTab.add("panel", undefined, "Job Details");
     detP.orientation   = "column";
     detP.alignChildren = ["fill", "top"];
     detP.margins       = [10, 16, 10, 8];
@@ -1007,9 +839,34 @@
     };
 
 
-    // ── Deadline Connection ───────────────────────────────────────────────────
+    // ── Error Handling ────────────────────────────────────────────────────────
 
-    var connP = deadlineTab.add("panel", undefined, "Connection");
+    var errP = settingsTab.add("panel", undefined, "Error Handling");
+    errP.orientation   = "row";
+    errP.alignChildren = ["left", "center"];
+    errP.margins       = [10, 16, 10, 8];
+    errP.spacing       = 14;
+
+    var cbMissing = errP.add("checkbox", undefined, "Ignore missing footage");
+    cbMissing.value   = initMissingFootage;
+    cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
+    cbMissing.onClick = function() {
+        initMissingFootage = cbMissing.value;
+        setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
+    };
+
+    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
+    cbIgnoreFx.value   = initIgnoreMissingFx;
+    cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
+    cbIgnoreFx.onClick = function() {
+        initIgnoreMissingFx = cbIgnoreFx.value;
+        setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
+    };
+
+
+    // ── Connection ────────────────────────────────────────────────────────────
+
+    var connP = settingsTab.add("panel", undefined, "Connection");
     connP.orientation   = "column";
     connP.alignChildren = ["fill", "top"];
     connP.margins       = [10, 16, 10, 8];
@@ -1036,7 +893,6 @@
         stDeadlinePath.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
 
     function updateConnStatus() {
-        // Update Deadline tab connection status
         if (isConnected) {
             stDlConn.text = "Connected";
             stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
@@ -1083,41 +939,6 @@
     // ── Set default tab ───────────────────────────────────────────────────────
     tabPanel.selection = submitTab;
 
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // ██  QUEUE RELOAD
-    // ══════════════════════════════════════════════════════════════════════════
-
-    function reloadQueue() {
-        // Guard against a manual refresh firing mid-submit
-        if (reloadBusy) return;
-        reloadBusy = true;
-        try {
-            if (!app.project) { reloadBusy = false; return; }
-
-            var prevCount = itemData.length;
-            itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
-
-            if (!jobNameDirty && app.project && app.project.file)
-                jobNameEdit.text = replaceAll(app.project.file.name, "%20", " ");
-
-            refreshQueueList();
-
-            if (itemData.length != prevCount) statusLocked = false;
-            if (!statusLocked) updateQueueStatus();
-
-            // Update image sequence panel enabled state
-            updateSeqPanel();
-
-            var now = new Date();
-            var h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
-            stLastUpdate.text = "Updated "
-                + (h < 10 ? "0" : "") + h + ":"
-                + (m < 10 ? "0" : "") + m + ":"
-                + (s < 10 ? "0" : "") + s;
-        } catch(e) {}
-        reloadBusy = false;
-    }
 
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -1177,15 +998,11 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function submitMain() {
-        // Lock out the reload tick for the entire submit operation
+        // Lock out double-clicks during submit
         reloadBusy = true;
-        statusLocked = false;
 
-        // One final queue read before submitting
-        try {
-            itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
-            refreshQueueList();
-        } catch(e) {}
+        // Read queue at submit time
+        var itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
 
         try {
 
@@ -1400,7 +1217,6 @@
         } else {
             setStatus(numOK + " submitted, " + failed + " failed.", "error");
         }
-        statusLocked = true;
 
         } finally {
             reloadBusy = false;
@@ -1408,7 +1224,6 @@
     }
 
 
-    // ── No auto-refresh tick — queue loads once on startup, then on ⟳ click ────
 
 
     // ── Auto-connect on load ──────────────────────────────────────────────────
@@ -1427,8 +1242,7 @@
             poolList    = pools;
             isConnected = true;
             updateConnStatus();
-            statusLocked = false;
-        } catch (e) {
+            } catch (e) {
             isConnected = false;
             updateConnStatus();
             setStatus("Deadline failed to connect.", "error");
@@ -1452,11 +1266,7 @@
 
     // ── Finalize ──────────────────────────────────────────────────────────────
 
-    itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
-    refreshQueueList();
-    updateQueueStatus();
     updateConnStatus();
-    updateSeqPanel();
 
     panel.layout.layout(true);
     panel.layout.resize();
