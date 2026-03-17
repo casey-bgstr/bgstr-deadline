@@ -281,7 +281,6 @@
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
-    var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
@@ -592,13 +591,14 @@
     };
 
 
-    // ── Encode Sequence panel ─────────────────────────────────────────────────
+    // ── Compile Images panel ──────────────────────────────────────────────────
 
-    var encP = submitTab.add("panel", undefined, "Encode Sequence");
+    var encP = submitTab.add("panel", undefined, "Compile Images");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
     encP.spacing       = 5;
+    encP.helpTip       = "Automatically encode image sequences to movies upon completion.";
 
     // ── Encode summary helpers ────────────────────────────────────────────────
     function encodeSettingsSummary() {
@@ -814,13 +814,6 @@
         setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
     };
 
-    var cbSuspended = detP.add("checkbox", undefined, "Submit as suspended");
-    cbSuspended.value = initSubmitSuspended;
-    cbSuspended.onClick = function() {
-        initSubmitSuspended = cbSuspended.value;
-        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
-    };
-
 
     // ── Errors ────────────────────────────────────────────────────────────────
 
@@ -962,7 +955,6 @@
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
         si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
-        if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
         si.close();
 
         // ── PluginInfo ────────────────────────────────────────────────────────
@@ -1108,8 +1100,6 @@
             si.writeln("ConcurrentTasks=1");
             si.writeln("OnJobComplete=" + initOnJobComplete);
             si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
-            if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
-
             if (d.isMovie) {
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
