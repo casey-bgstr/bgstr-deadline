@@ -7,17 +7,19 @@
 // Post-render encoding: optional ffmpeg CommandLine job submitted as a
 // Deadline dependent job (fires automatically when the AE render completes).
 // Applies to image sequence items only; movie items are skipped silently.
-// ffmpeg executable path is hardcoded per-platform (see submitEncodeJob).
+// ffmpeg executable paths: Windows C:\ProgramData\chocolatey\bin\ffmpeg.exe,
+//                          macOS   /opt/homebrew/bin/ffmpeg
 //
-// v0.7.0 — Removed auto-refreshing queue listbox; queue is read at submit time only.
-//           Manual refresh button on Submit tab updates seq/encode panel state.
+// v0.8.0 — Compile Movie panel replaced with two-button layout: "Render Settings…" dialog
+//           and "Destination…" picker. Settings summary shown inline next to each button.
+//           Job panel Name/Priority labels now share a fixed width so inputs are aligned.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.7.0";
+    var SCRIPT_VERSION = "v0.8.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -137,6 +139,26 @@
         return (system.osName == "MacOS") ? bin + "/deadlinecommand" : bin + "\\deadlinecommand.exe";
     }
 
+    // Checks the resolved exe path actually exists on disk.
+    // Returns true if OK; shows an informative alert and returns false if not.
+    function validateDeadlineExe() {
+        var exe = getDeadlineExePath();
+        // "deadlinecommand" with no path means env var was not set — always treat as missing
+        if (exe == "deadlinecommand" || !File(exe).exists) {
+            var mac = "/Applications/Thinkbox/Deadline10/DeadlineCommand10.app/Contents/MacOS/DeadlineCommand10\n"
+                    + "  (or set the DEADLINE_PATH environment variable)";
+            var win = "C:\\Program Files\\Thinkbox\\Deadline10\\bin\\deadlinecommand.exe\n"
+                    + "  (or set the DEADLINE_PATH environment variable)";
+            alert("Deadline executable not found.\n\n"
+                + "Looked for:\n  " + exe + "\n\n"
+                + "Expected locations:\n"
+                + "  Windows: " + win + "\n"
+                + "  macOS:   " + mac);
+            return false;
+        }
+        return true;
+    }
+
 
     // ── deadlinecommand ───────────────────────────────────────────────────────
 
@@ -149,6 +171,9 @@
         return result;
     }
 
+    // system.callSystem never throws — it returns shell error text on failure.
+    // We scrub noise lines then check for known failure signatures and throw
+    // so callers can treat any Deadline error as a real exception.
     function callDeadlineCommand(args, removeNewLineChars) {
         var exe    = getDeadlineExePath();
         var result = system.callSystem('"' + exe + '" ' + args);
@@ -164,6 +189,15 @@
             result = cleanUpResults(result, "Qt: Untested Windows version 10.0 detected!");
         }
         if (removeNewLineChars) result = result.replace(/[\r\n]/g, "");
+
+        // Detect shell-level failures that system.callSystem swallows silently
+        var lower = result.toLowerCase();
+        if (lower.indexOf("no such file") >= 0 ||
+            lower.indexOf("not found")    >= 0 ||
+            lower.indexOf("cannot find")  >= 0 ||
+            lower.indexOf("command not found") >= 0) {
+            throw new Error("deadlinecommand not found at: " + exe);
+        }
         return result;
     }
 
@@ -511,7 +545,9 @@
 
 
     // ── Shared row helpers ────────────────────────────────────────────────────
-    var TAB_LABEL_SIZE = [100, 20];
+    // Single label width used across ALL panels on the Submit tab so every
+    // input/button left-edges align in one consistent column.
+    var LABEL_W = [90, 20];
 
     function makeRow(parent) {
         var g = parent.add("group");
@@ -523,7 +559,7 @@
     }
     function addLabel(g, text) {
         var st = g.add("statictext", undefined, text);
-        st.size = TAB_LABEL_SIZE;
+        st.size = LABEL_W;
         return st;
     }
 
@@ -547,25 +583,16 @@
     jobP.margins       = [10, 16, 10, 8];
     jobP.spacing       = 5;
 
-    var nameRow = jobP.add("group");
-    nameRow.orientation   = "row";
-    nameRow.alignChildren = ["left", "center"];
-    nameRow.alignment     = ["fill", "top"];
-    var stNameLabel = nameRow.add("statictext", undefined, "Name");
-    stNameLabel.size = [54, 20];
+    var nameRow = makeRow(jobP);
+    addLabel(nameRow, "Name");
     var projDisplay = (app.project && app.project.file)
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
     jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<n> [RQ#]\".\nDefaults to the project filename. Edit to override.";
 
-    var priRow = jobP.add("group");
-    priRow.orientation   = "row";
-    priRow.alignChildren = ["left", "center"];
-    priRow.alignment     = ["fill", "top"];
-    priRow.spacing       = 4;
-    var stPriLabel = priRow.add("statictext", undefined, "Priority");
-    stPriLabel.size = [54, 20];
+    var priRow = makeRow(jobP);
+    addLabel(priRow, "Priority");
     var etPri = priRow.add("edittext", undefined, initPriority + "");
     etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
@@ -574,7 +601,7 @@
     };
 
 
-    // ── Image Sequence panel ──────────────────────────────────────────────────
+    // ── Image Sequence panel (includes Compile Movie rows) ────────────────────
 
     var seqP = submitTab.add("panel", undefined, "Image Sequence");
     seqP.orientation   = "column";
@@ -583,7 +610,7 @@
     seqP.spacing       = 6;
 
     var modeRow = makeRow(seqP);
-    addLabel(modeRow, "Render method");
+    addLabel(modeRow, "Method");
     var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Split Range"]);
     ddSeqMode.alignment = ["fill", "center"];
     ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
@@ -605,106 +632,133 @@
         setIniSetting("MMRTaskCount", initMMRTaskCount + "");
     };
 
-
     function getSeqModeKey() {
         if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
         return "mmr";
     }
-
     ddSeqMode.onChange = function() {
         initSeqMode = getSeqModeKey();
         setIniSetting("SeqMode", initSeqMode);
     };
 
+    // ── Divider ───────────────────────────────────────────────────────────────
+    var divider = seqP.add("panel");
+    divider.alignment = ["fill", "top"];
+    divider.height    = 1;
 
-
-    // ── Compile Movie panel ───────────────────────────────────────────────────
-
-    var encP = submitTab.add("panel", undefined, "Compile Movie");
-    encP.orientation   = "column";
-    encP.alignChildren = ["fill", "top"];
-    encP.margins       = [10, 16, 10, 8];
-    encP.spacing       = 6;
-
-    // Codec dropdown — "None" disables encoding
-    var codecRow = makeRow(encP);
-    addLabel(codecRow, "Codec");
-    var ddCodec = codecRow.add("dropdownlist", undefined);
-    ddCodec.alignment = ["fill", "center"];
-    ddCodec.helpTip   = "Select a codec for post-render encoding, or \"None\" to disable.\n"
-                      + "ProRes variants output 10-bit .mov via ffmpeg prores_ks encoder.\n"
-                      + "H.264 outputs 8-bit .mp4 via libx264.";
-
-    ddCodec.add("item", "None");
-    var presetLabels = getPresetLabels();
-    for (var i = 0; i < presetLabels.length; i++) ddCodec.add("item", presetLabels[i]);
-
-    // Select saved preset, or "None" if encoding is disabled
-    ddCodec.selection = 0;
-    if (initEncodeEnabled) {
-        for (var i = 0; i < ddCodec.items.length; i++)
-            if (ddCodec.items[i].text == initEncodePreset) { ddCodec.selection = i; break; }
+    // ── Encode summary helpers ────────────────────────────────────────────────
+    function encodeSettingsSummary() {
+        if (!initEncodeEnabled) return "Off";
+        var res = initEncodeHalf ? "Half" : "Full";
+        var sep = initEncodeSeparateBatch ? " \u00b7 Separate batch" : "";
+        return initEncodePreset + " \u00b7 " + res + sep;
     }
 
-    // Resolution radio
-    var resRow = makeRow(encP);
-    addLabel(resRow, "Resolution");
-    var rbFull = resRow.add("radiobutton", undefined, "Full");
-    var rbHalf = resRow.add("radiobutton", undefined, "Half");
-    rbFull.value = !initEncodeHalf;
-    rbHalf.value =  initEncodeHalf;
-    rbHalf.helpTip = "Scales output to 50% via ffmpeg -vf scale=iw/2:ih/2.";
+    function encodeDestLabel() {
+        if (!initEncodeOutputPath || trim(initEncodeOutputPath) == "") return "Default";
+        return truncatePath(initEncodeOutputPath, 38);
+    }
 
-    // Destination — empty = default (parent of sequence folder), filled = custom
-    var destRow = makeRow(encP);
-    addLabel(destRow, "Destination");
-    var etDestPath = destRow.add("edittext", undefined, initEncodeOutputPath);
-    etDestPath.alignment = ["fill", "center"];
-    etDestPath.helpTip   = "Leave empty to place the encoded file next to the image sequence folder (default).\n"
-                         + "Set a path to override the output destination for all encode jobs.";
-    var btnDestBrowse = destRow.add("button", undefined, "\u2026");
-    btnDestBrowse.size    = [28, 20];
-    btnDestBrowse.helpTip = "Browse for output folder.";
+    // ── Compile Movie row ─────────────────────────────────────────────────────
+    var encBtnRow = makeRow(seqP);
+    addLabel(encBtnRow, "Compile Movie");
+    var btnEncSettings = encBtnRow.add("button", undefined, encodeSettingsSummary());
+    btnEncSettings.alignment = ["fill", "center"];
+    btnEncSettings.helpTip   = "Choose codec, resolution, and batch grouping for post-render encoding.\nCurrently: " + encodeSettingsSummary();
 
-    btnDestBrowse.onClick = function() {
-        var folder = Folder.selectDialog("Select output folder for encoded files");
-        if (folder) etDestPath.text = folder.fsName;
-    };
-
-    // Submit as separate batch
-    var cbSepBatch = encP.add("checkbox", undefined, "Submit as separate batch");
-    cbSepBatch.value   = initEncodeSeparateBatch;
-    cbSepBatch.helpTip = "When on, encode jobs are grouped in their own batch (\"Project - Encoding\").\n"
-                       + "When off, encode jobs share the same batch as the AE render jobs.";
+    // ── Destination row ───────────────────────────────────────────────────────
+    var destBtnRow = makeRow(seqP);
+    addLabel(destBtnRow, "Destination");
+    var btnDestPick = destBtnRow.add("button", undefined, encodeDestLabel());
+    btnDestPick.alignment = ["fill", "center"];
+    btnDestPick.helpTip   = "Choose a folder for encoded files.\nLeave unset to place output next to the image sequence folder.";
 
 
+    // ── Compile Movie dialog ──────────────────────────────────────────────────
+    function openEncodeSettingsDialog() {
+        var dlg = new Window("dialog", "Compile Movie", undefined, { resizeable: false });
+        dlg.orientation   = "column";
+        dlg.alignChildren = ["fill", "top"];
+        dlg.spacing       = 8;
+        dlg.margins       = 14;
 
-    ddCodec.onChange = function() {
-        var sel = ddCodec.selection;
-        if (sel && sel.index > 0) {
-            initEncodeEnabled = true;
-            initEncodePreset  = sel.text;
-        } else {
-            initEncodeEnabled = false;
+        // Codec
+        var codecGrp = dlg.add("group");
+        codecGrp.orientation   = "row";
+        codecGrp.alignChildren = ["left", "center"];
+        codecGrp.add("statictext", undefined, "Codec").size = [80, 20];
+        var dlgDdCodec = codecGrp.add("dropdownlist", undefined);
+        dlgDdCodec.alignment = ["fill", "center"];
+        dlgDdCodec.helpTip   = "Select a codec, or \"None\" to skip post-render encoding.\n"
+                             + "ProRes outputs 10-bit .mov; H.264 outputs 8-bit .mp4.";
+        dlgDdCodec.add("item", "None");
+        var pLabels = getPresetLabels();
+        for (var i = 0; i < pLabels.length; i++) dlgDdCodec.add("item", pLabels[i]);
+        dlgDdCodec.selection = 0;
+        if (initEncodeEnabled) {
+            for (var i = 0; i < dlgDdCodec.items.length; i++)
+                if (dlgDdCodec.items[i].text == initEncodePreset) { dlgDdCodec.selection = i; break; }
         }
-        saveEncodeSettings();
+
+        // Resolution
+        var resGrp = dlg.add("group");
+        resGrp.orientation   = "row";
+        resGrp.alignChildren = ["left", "center"];
+        resGrp.add("statictext", undefined, "Resolution").size = [80, 20];
+        var dlgRbFull = resGrp.add("radiobutton", undefined, "Full");
+        var dlgRbHalf = resGrp.add("radiobutton", undefined, "Half");
+        dlgRbFull.value = !initEncodeHalf;
+        dlgRbHalf.value =  initEncodeHalf;
+        dlgRbHalf.helpTip = "Scale output to 50% via ffmpeg -vf scale=iw/2:ih/2.";
+
+        // Separate batch
+        var dlgCbSepBatch = dlg.add("checkbox", undefined, "Submit as separate batch");
+        dlgCbSepBatch.value   = initEncodeSeparateBatch;
+        dlgCbSepBatch.helpTip = "Encode jobs grouped in their own batch (\"Project \u2014 Encoding\").\n"
+                              + "When off, they share the AE render batch.";
+
+        // Buttons
+        var btnRow = dlg.add("group");
+        btnRow.orientation   = "row";
+        btnRow.alignment     = ["fill", "bottom"];
+        btnRow.alignChildren = ["right", "center"];
+        var dlgBtnCancel = btnRow.add("button", undefined, "Cancel", { name: "cancel" });
+        var dlgBtnSave   = btnRow.add("button", undefined, "Save",   { name: "ok"     });
+
+        dlgBtnSave.onClick = function() {
+            var sel = dlgDdCodec.selection;
+            if (sel && sel.index > 0) {
+                initEncodeEnabled = true;
+                initEncodePreset  = sel.text;
+            } else {
+                initEncodeEnabled = false;
+            }
+            initEncodeHalf          = dlgRbHalf.value;
+            initEncodeSeparateBatch = dlgCbSepBatch.value;
+            saveEncodeSettings();
+            dlg.close(1);
+        };
+        dlgBtnCancel.onClick = function() { dlg.close(0); };
+
+        dlg.center();
+        return dlg.show();
+    }
+
+    btnEncSettings.onClick = function() {
+        if (openEncodeSettingsDialog() == 1) {
+            this.text = encodeSettingsSummary();
+            this.parent.layout.layout(true);
+        }
     };
 
-    rbFull.onClick = function() {
-        initEncodeHalf = false;
-        saveEncodeSettings();
-    };
-    rbHalf.onClick = function() {
-        initEncodeHalf = true;
-        saveEncodeSettings();
-    };
-    etDestPath.onChange = function() {
-        initEncodeOutputPath = trim(etDestPath.text);
-        saveEncodeSettings();
-    };
-    cbSepBatch.onClick = function() {
-        initEncodeSeparateBatch = cbSepBatch.value;
-        saveEncodeSettings();
+    btnDestPick.onClick = function() {
+        var folder = Folder.selectDialog("Select output folder for encoded files");
+        if (folder) {
+            initEncodeOutputPath = folder.fsName;
+            saveEncodeSettings();
+            this.text = encodeDestLabel();
+            this.parent.layout.layout(true);
+        }
     };
 
 
@@ -713,6 +767,8 @@
     var btnSubmit = submitTab.add("button", undefined, "Submit to Deadline");
     btnSubmit.alignment = ["fill", "top"];
     btnSubmit.helpTip   = "Submit all queued render queue items to Deadline.";
+    btnSubmit.graphics.foregroundColor = btnSubmit.graphics.newPen(
+        btnSubmit.graphics.PenType.SOLID_COLOR, [0.4, 0.65, 1.0], 1);
     btnSubmit.onClick   = function() {
         try { submitMain(); } catch (e) {
             setStatus("Submit error: " + e.message, "error");
@@ -765,39 +821,6 @@
     settingsTab.margins       = [8, 10, 8, 8];
 
 
-    // ── Machine List ──────────────────────────────────────────────────────────
-
-    var workP = settingsTab.add("panel", undefined, "Machine List");
-    workP.orientation   = "column";
-    workP.alignChildren = ["fill", "top"];
-    workP.margins       = [10, 16, 10, 8];
-    workP.spacing       = 6;
-
-    var machInputRow = makeRow(workP);
-    var etMachList   = machInputRow.add("edittext", undefined, initMachineList);
-    etMachList.alignment = ["fill", "center"];
-    etMachList.helpTip   = "Comma-separated machine names for allow/deny filtering.";
-    var btMachBrowse = machInputRow.add("button", undefined, "\u2026");
-    btMachBrowse.size    = [28, 20];
-    btMachBrowse.helpTip = "Browse Deadline machine list.";
-    btMachBrowse.onClick = function() {
-        var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
-        if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
-    };
-
-    etMachList.onChange = function() {
-        initMachineList = etMachList.text;
-        setIniSetting("MachineList", initMachineList);
-    };
-
-    var cbDenyList = workP.add("checkbox", undefined, "Machine list is deny list");
-    cbDenyList.value  = initIsBlacklist;
-    cbDenyList.onClick = function() {
-        initIsBlacklist = cbDenyList.value;
-        setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
-    };
-
-
     // ── Job Details ───────────────────────────────────────────────────────────
 
     var detP = settingsTab.add("panel", undefined, "Job Details");
@@ -815,20 +838,33 @@
         setIniSetting("Comment", initComment);
     };
 
-    var ojcRow = makeRow(detP);
-    addLabel(ojcRow, "On job complete");
-    var ddOnJobComplete = ojcRow.add("dropdownlist", undefined, ["Nothing", "Archive", "Delete"]);
-    ddOnJobComplete.alignment = ["fill", "center"];
-    ddOnJobComplete.helpTip   = "Action Deadline takes after a job finishes.\n"
-                              + "Nothing: job stays in queue.\n"
-                              + "Archive: job is moved to archive.\n"
-                              + "Delete: job is removed from queue.";
-    ddOnJobComplete.selection = 0;
-    for (var i = 0; i < ddOnJobComplete.items.length; i++)
-        if (ddOnJobComplete.items[i].text == initOnJobComplete) { ddOnJobComplete.selection = i; break; }
-    ddOnJobComplete.onChange = function() {
-        initOnJobComplete = ddOnJobComplete.selection ? ddOnJobComplete.selection.text : "Nothing";
-        setIniSetting("OnJobComplete", initOnJobComplete);
+    // On job complete always defaults to Nothing — no UI needed
+    var ddOnJobComplete = { selection: { text: "Nothing" } };
+
+    var machRow = makeRow(detP);
+    addLabel(machRow, "Machine list");
+    var etMachList = machRow.add("edittext", undefined, initMachineList);
+    etMachList.alignment = ["fill", "center"];
+    etMachList.helpTip   = "Comma-separated machine names for allow/deny filtering.";
+    var btMachBrowse = machRow.add("button", undefined, "\u2026");
+    btMachBrowse.size    = [28, 20];
+    btMachBrowse.helpTip = "Browse Deadline machine list.";
+    btMachBrowse.onClick = function() {
+        if (!validateDeadlineExe()) return;
+        var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
+        if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
+    };
+    etMachList.onChange = function() {
+        initMachineList = etMachList.text;
+        setIniSetting("MachineList", initMachineList);
+    };
+
+    var cbDenyList = detP.add("checkbox", undefined, "Machine list is deny list");
+    cbDenyList.value   = initIsBlacklist;
+    cbDenyList.helpTip = "Treat machine list as a deny list instead of an allow list.";
+    cbDenyList.onClick = function() {
+        initIsBlacklist = cbDenyList.value;
+        setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
     };
 
     var cbSuspended = detP.add("checkbox", undefined, "Submit as suspended");
@@ -839,9 +875,9 @@
     };
 
 
-    // ── Error Handling ────────────────────────────────────────────────────────
+    // ── Errors ────────────────────────────────────────────────────────────────
 
-    var errP = settingsTab.add("panel", undefined, "Error Handling");
+    var errP = settingsTab.add("panel", undefined, "Errors");
     errP.orientation   = "row";
     errP.alignChildren = ["left", "center"];
     errP.margins       = [10, 16, 10, 8];
@@ -857,7 +893,7 @@
 
     var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
     cbIgnoreFx.value   = initIgnoreMissingFx;
-    cbIgnoreFx.helpTip = "If enabled, Deadline will ignore errors due to missing effect references on the worker.";
+    cbIgnoreFx.helpTip = "Ignore errors due to missing effect references on the worker.";
     cbIgnoreFx.onClick = function() {
         initIgnoreMissingFx = cbIgnoreFx.value;
         setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
@@ -870,27 +906,27 @@
     connP.orientation   = "column";
     connP.alignChildren = ["fill", "top"];
     connP.margins       = [10, 16, 10, 8];
-    connP.spacing       = 6;
+    connP.spacing       = 5;
 
-    var connBtnRow = makeRow(connP);
+    var connBtnRow = connP.add("group");
+    connBtnRow.orientation   = "row";
+    connBtnRow.alignChildren = ["left", "center"];
+    connBtnRow.alignment     = ["fill", "top"];
+    connBtnRow.spacing       = 10;
+
     var btnConnect = connBtnRow.add("button", undefined, "Connect");
     btnConnect.size    = [80, 22];
     btnConnect.helpTip = "Connect to Deadline and verify connectivity.";
-    var cbAutoConn = connBtnRow.add("checkbox", undefined, "Auto-Connect on startup");
+
+    var cbAutoConn = connBtnRow.add("checkbox", undefined, "Auto-Connect");
     cbAutoConn.value   = initAutoConnect;
     cbAutoConn.helpTip = "Automatically connect to Deadline when the panel loads.";
-    var stDlConn = connBtnRow.add("statictext", undefined,
-        isConnected ? "Connected" : "Not connected");
+
+    var stDlConn = connBtnRow.add("statictext", undefined, isConnected ? "Connected" : "Not connected");
     stDlConn.alignment = ["fill", "center"];
     stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
         stDlConn.graphics.PenType.SOLID_COLOR,
         isConnected ? [0.2, 0.8, 0.4] : [0.55, 0.55, 0.55], 1);
-
-    var stDeadlinePath = connP.add("statictext", undefined, getDeadlineExePath());
-    stDeadlinePath.alignment  = ["fill", "center"];
-    stDeadlinePath.helpTip    = "Resolved path to deadlinecommand.";
-    stDeadlinePath.graphics.foregroundColor = stDeadlinePath.graphics.newPen(
-        stDeadlinePath.graphics.PenType.SOLID_COLOR, [0.45, 0.45, 0.45], 1);
 
     function updateConnStatus() {
         if (isConnected) {
@@ -905,6 +941,7 @@
     }
 
     btnConnect.onClick = function() {
+        if (!validateDeadlineExe()) return;
         btnConnect.enabled = false;
         stDlConn.text = "Connecting\u2026";
         stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
@@ -916,14 +953,14 @@
                 maximumPriority = maxP;
                 etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
             }
-            poolList = pools;
-            stDeadlinePath.text = getDeadlineExePath();
+            poolList    = pools;
             isConnected = true;
-            stDlConn.text = "Connected to Deadline AE pool";
+            stDlConn.text = "Connected";
             stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
                 stDlConn.graphics.PenType.SOLID_COLOR, [0.2, 0.8, 0.4], 1);
         } catch (e) {
-            stDlConn.text = "Error: " + e.message;
+            isConnected = false;
+            stDlConn.text = "Unable to connect";
             stDlConn.graphics.foregroundColor = stDlConn.graphics.newPen(
                 stDlConn.graphics.PenType.SOLID_COLOR, [1.0, 0.3, 0.3], 1);
         }
@@ -977,8 +1014,8 @@
         si.close();
 
         var ffmpegExe = (system.osName == "MacOS")
-            ? "/Applications/FFmpeg/FFmpeg.app/Contents/MacOS/FFmpeg"
-            : "C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe";
+            ? "/opt/homebrew/bin/ffmpeg"
+            : "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe";
 
         var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + ".job");
         pi.open("w");
@@ -1049,6 +1086,7 @@
 
         // Lazy connect if not already connected
         if (!isConnected) {
+            if (!validateDeadlineExe()) return;
             setStatus("Connecting to Deadline\u2026", "running");
             try {
                 var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
@@ -1230,6 +1268,14 @@
 
     app.__aeSubmitAutoConnect = function() {
         if (!initAutoConnect) { updateConnStatus(); return; }
+        // Silent check — don't alert on load if exe is missing, just show status
+        var exe = getDeadlineExePath();
+        if (exe == "deadlinecommand" || !File(exe).exists) {
+            isConnected = false;
+            updateConnStatus();
+            setStatus("Deadline not found. Check Settings > Connection.", "error");
+            return;
+        }
         reloadBusy = true;
         setStatus("Connecting to Deadline\u2026", "running");
         try {
@@ -1242,10 +1288,10 @@
             poolList    = pools;
             isConnected = true;
             updateConnStatus();
-            } catch (e) {
+        } catch (e) {
             isConnected = false;
             updateConnStatus();
-            setStatus("Deadline failed to connect.", "error");
+            setStatus("Unable to connect to Deadline.", "error");
         }
         reloadBusy = false;
     };
