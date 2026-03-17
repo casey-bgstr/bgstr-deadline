@@ -19,7 +19,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.8.0";
+    var SCRIPT_VERSION = "v0.8.1";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -283,12 +283,10 @@
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
-    var initSeqMode         = getIniSetting("SeqMode", "mmr");
-    if (initSeqMode != "mmr" && initSeqMode != "batch") initSeqMode = "mmr";
     var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 1, 20);
-    var initOnJobComplete   = getIniSetting("OnJobComplete", "Nothing");
-    if (initOnJobComplete != "Nothing" && initOnJobComplete != "Archive" && initOnJobComplete != "Delete")
-        initOnJobComplete = "Nothing";
+
+    // OnJobComplete hardcoded; SeqMode removed — MMR always used for image sequences
+    var initOnJobComplete   = "Nothing";
 
     var initEncodeEnabled      = parseBool(getIniSetting("EncodeEnabled",      "false"));
     var initEncodePreset       = getIniSetting("EncodePreset",       "ProRes 422 HQ");
@@ -376,11 +374,14 @@
         var fps        = d.fps + "";
         var sf         = d.startFrame + "";
 
-        var srcExt    = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
-        var linearArg = (srcExt == "exr") ? "-apply_trc iec61966_2_1 " : "";
+        var srcExt   = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
+        // ffmpeg assumes EXR is linear light by default and linearises on decode,
+        // which darkens AE-exported EXRs that already have a Rec.709 display
+        // transform baked in. -gamma 2.4 matches the Rec.709 transfer curve.
+        var gammaArg = (srcExt == "exr") ? "-gamma 2.4 " : "";
 
         return "-y -framerate " + fps + " -start_number " + sf
-             + " " + linearArg
+             + " " + gammaArg
              + "-i \"" + inputPat + "\" "
              + scaleArg
              + preset.codecArgs
@@ -432,7 +433,7 @@
 
     // ── Queue introspection ───────────────────────────────────────────────────
 
-    function collectQueueItems(seqMode, taskCount) {
+    function collectQueueItems(taskCount) {
         var items = [];
         if (!app.project) return items;
         for (var i = 1; i <= app.project.renderQueue.numItems; i++) {
@@ -463,61 +464,20 @@
             var outputFilename = getOutputFilename(outputPath);
             var encodeLabel    = (!isMovie && initEncodeEnabled) ? "\u2713" : "\u2014";
 
-            if (!isMovie && seqMode == "batch") {
-                var totalFrames   = ef - sf + 1;
-                var numSlices     = clampValue(taskCount, 1, totalFrames);
-                var sliceSize     = Math.floor(totalFrames / numSlices);
-                var remainder     = totalFrames % numSlices;
-                var modeLabel     = "Split \u00d7" + numSlices;
-
-                for (var t = 0; t < numSlices; t++) {
-                    var sliceSf = sf + (t * sliceSize);
-                    var sliceEf = sliceSf + sliceSize - 1;
-                    if (t == numSlices - 1) sliceEf += remainder;
-
-                    items.push({
-                        rqIndex:          i,
-                        compName:         rq.comp.name,
-                        fps:              rq.comp.frameRate,
-                        startFrame:       sliceSf,
-                        endFrame:         sliceEf,
-                        compStartFrame:   sf,
-                        compEndFrame:     ef,
-                        outputPath:       outputPath,
-                        outputFilename:   outputFilename,
-                        numOutputModules: rq.numOutputModules,
-                        isMovie:          false,
-                        isMmr:            false,
-                        mode:             modeLabel,
-                        encodeLabel:      encodeLabel,
-                        taskCount:        numSlices,
-                        sliceIndex:       t,
-                        isBatchSlice:     true
-                    });
-                }
-            } else {
-                var mode = isMovie ? "Single" : ("MMR \u00d7" + taskCount);
-
-                items.push({
-                    rqIndex:          i,
-                    compName:         rq.comp.name,
-                    fps:              rq.comp.frameRate,
-                    startFrame:       sf,
-                    endFrame:         ef,
-                    compStartFrame:   sf,
-                    compEndFrame:     ef,
-                    outputPath:       outputPath,
-                    outputFilename:   outputFilename,
-                    numOutputModules: rq.numOutputModules,
-                    isMovie:          isMovie,
-                    isMmr:            !isMovie,
-                    mode:             mode,
-                    encodeLabel:      encodeLabel,
-                    taskCount:        taskCount,
-                    sliceIndex:       0,
-                    isBatchSlice:     false
-                });
-            }
+            items.push({
+                rqIndex:          i,
+                compName:         rq.comp.name,
+                fps:              rq.comp.frameRate,
+                startFrame:       sf,
+                endFrame:         ef,
+                outputPath:       outputPath,
+                outputFilename:   outputFilename,
+                numOutputModules: rq.numOutputModules,
+                isMovie:          isMovie,
+                isMmr:            !isMovie,
+                taskCount:        taskCount,
+                encodeLabel:      encodeLabel
+            });
         }
         return items;
     }
@@ -589,62 +549,36 @@
         ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
-    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<n> [RQ#]\".\nDefaults to the project filename. Edit to override.";
+    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<name> [RQ#]\".\nDefaults to the project filename. Edit to override.";
 
-    var priRow = makeRow(jobP);
-    addLabel(priRow, "Priority");
-    var etPri = priRow.add("edittext", undefined, initPriority + "");
+    var priTaskRow = makeRow(jobP);
+    addLabel(priTaskRow, "Priority");
+    var etPri = priTaskRow.add("edittext", undefined, initPriority + "");
     etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
-
-
-    // ── Image Sequence panel (includes Compile Movie rows) ────────────────────
-
-    var seqP = submitTab.add("panel", undefined, "Image Sequence");
-    seqP.orientation   = "column";
-    seqP.alignChildren = ["fill", "top"];
-    seqP.margins       = [10, 16, 10, 8];
-    seqP.spacing       = 6;
-
-    var modeRow = makeRow(seqP);
-    addLabel(modeRow, "Method");
-    var ddSeqMode = modeRow.add("dropdownlist", undefined, ["Multi-Machine Render", "Split Range"]);
-    ddSeqMode.alignment = ["fill", "center"];
-    ddSeqMode.helpTip   = "Multi-Machine Render: all workers render the full range simultaneously,\n"
-                        + "each skipping frames claimed by others.\n"
-                        + "Requires \"Skip Existing Files\" in Render Settings.\n\n"
-                        + "Split Range: frame range divided into N hard-assigned slices,\n"
-                        + "one Deadline job per slice. No Skip Existing Files required.";
-    ddSeqMode.selection = 0;
-    if (initSeqMode == "batch") ddSeqMode.selection = 1;
-
-    var tasksRow = makeRow(seqP);
-    addLabel(tasksRow, "Tasks");
-    var etTaskCount = tasksRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
+    var priTaskSpacer = priTaskRow.add("statictext", undefined, "");
+    priTaskSpacer.alignment = ["fill", "center"];
+    priTaskRow.add("statictext", undefined, "Workers");
+    var etTaskCount = priTaskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
     etTaskCount.size    = [40, 20];
-    etTaskCount.helpTip = "Number of workers (MMR) or frame slices (Split Range). Clamped 1\u201320.";
+    etTaskCount.helpTip = "Number of farm workers to render simultaneously via Multi-Machine Render. Clamped 1\u201320.";
     etTaskCount.onChange = function() {
         this.text = clampValue(parseInt(this.text), 1, 20) + "";
         initMMRTaskCount = parseInt(this.text);
         setIniSetting("MMRTaskCount", initMMRTaskCount + "");
     };
 
-    function getSeqModeKey() {
-        if (ddSeqMode.selection && ddSeqMode.selection.index == 1) return "batch";
-        return "mmr";
-    }
-    ddSeqMode.onChange = function() {
-        initSeqMode = getSeqModeKey();
-        setIniSetting("SeqMode", initSeqMode);
-    };
 
-    // ── Divider ───────────────────────────────────────────────────────────────
-    var divider = seqP.add("panel");
-    divider.alignment = ["fill", "top"];
-    divider.height    = 1;
+    // ── Encode Sequence panel ─────────────────────────────────────────────────
+
+    var encP = submitTab.add("panel", undefined, "Encode Sequence");
+    encP.orientation   = "column";
+    encP.alignChildren = ["fill", "top"];
+    encP.margins       = [10, 16, 10, 8];
+    encP.spacing       = 5;
 
     // ── Encode summary helpers ────────────────────────────────────────────────
     function encodeSettingsSummary() {
@@ -659,15 +593,15 @@
         return truncatePath(initEncodeOutputPath, 38);
     }
 
-    // ── Compile Movie row ─────────────────────────────────────────────────────
-    var encBtnRow = makeRow(seqP);
-    addLabel(encBtnRow, "Compile Movie");
+    // ── Render Settings row ───────────────────────────────────────────────────
+    var encBtnRow = makeRow(encP);
+    addLabel(encBtnRow, "Render Settings");
     var btnEncSettings = encBtnRow.add("button", undefined, encodeSettingsSummary());
     btnEncSettings.alignment = ["fill", "center"];
-    btnEncSettings.helpTip   = "Choose codec, resolution, and batch grouping for post-render encoding.\nCurrently: " + encodeSettingsSummary();
+    btnEncSettings.helpTip   = "Choose codec, resolution, and batch grouping for post-render encoding of image sequences.";
 
     // ── Destination row ───────────────────────────────────────────────────────
-    var destBtnRow = makeRow(seqP);
+    var destBtnRow = makeRow(encP);
     addLabel(destBtnRow, "Destination");
     var btnDestPick = destBtnRow.add("button", undefined, encodeDestLabel());
     btnDestPick.alignment = ["fill", "center"];
@@ -676,7 +610,7 @@
 
     // ── Compile Movie dialog ──────────────────────────────────────────────────
     function openEncodeSettingsDialog() {
-        var dlg = new Window("dialog", "Compile Movie", undefined, { resizeable: false });
+        var dlg = new Window("dialog", "Render Settings", undefined, { resizeable: false });
         dlg.orientation   = "column";
         dlg.alignChildren = ["fill", "top"];
         dlg.spacing       = 8;
@@ -765,11 +699,10 @@
     // ── Submit button ─────────────────────────────────────────────────────────
 
     var btnSubmit = submitTab.add("button", undefined, "Submit to Deadline");
-    btnSubmit.alignment = ["fill", "top"];
-    btnSubmit.helpTip   = "Submit all queued render queue items to Deadline.";
-    btnSubmit.graphics.foregroundColor = btnSubmit.graphics.newPen(
-        btnSubmit.graphics.PenType.SOLID_COLOR, [0.4, 0.65, 1.0], 1);
-    btnSubmit.onClick   = function() {
+    btnSubmit.alignment   = ["fill", "top"];
+    btnSubmit.preferredSize.height = 32;
+    btnSubmit.helpTip     = "Submit all queued render queue items to Deadline.";
+    btnSubmit.onClick     = function() {
         try { submitMain(); } catch (e) {
             setStatus("Submit error: " + e.message, "error");
             alert(SCRIPT_NAME + " \u2014 submit error:\n" + e.message + "\n(line " + e.line + ")");
@@ -777,7 +710,7 @@
     };
 
 
-    // ── Status bar (center) + version (right) ─────────────────────────────────
+    // ── Status bar ────────────────────────────────────────────────────────────
 
     var statusRow = submitTab.add("group");
     statusRow.orientation   = "row";
@@ -786,17 +719,11 @@
     statusRow.margins       = [0, 0, 0, 0];
     statusRow.spacing       = 4;
 
-    var stStatus = statusRow.add("statictext", undefined, "");
+    var stStatus = statusRow.add("statictext", undefined, "Ready.");
     stStatus.alignment = ["fill", "center"];
     stStatus.justify   = "center";
     stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
         stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
-
-    var stVersion = statusRow.add("statictext", undefined, SCRIPT_VERSION);
-    stVersion.alignment = ["right", "center"];
-    stVersion.justify   = "right";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
 
     function setStatus(msg, state) {
         stStatus.text = msg;
@@ -902,7 +829,7 @@
 
     // ── Connection ────────────────────────────────────────────────────────────
 
-    var connP = settingsTab.add("panel", undefined, "Connection");
+    var connP = settingsTab.add("panel", undefined, "Deadline");
     connP.orientation   = "column";
     connP.alignChildren = ["fill", "top"];
     connP.margins       = [10, 16, 10, 8];
@@ -972,6 +899,13 @@
         setIniSetting("AutoConnect", toBooleanString(initAutoConnect));
     };
 
+    // ── Version (bottom-right) ────────────────────────────────────────────────
+    var stVersion = settingsTab.add("statictext", undefined, SCRIPT_VERSION);
+    stVersion.alignment = ["right", "bottom"];
+    stVersion.justify   = "right";
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
+        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
+
 
     // ── Set default tab ───────────────────────────────────────────────────────
     tabPanel.selection = submitTab;
@@ -1039,7 +973,7 @@
         reloadBusy = true;
 
         // Read queue at submit time
-        var itemData = collectQueueItems(initSeqMode, initMMRTaskCount);
+        var itemData = collectQueueItems(initMMRTaskCount);
 
         try {
 
@@ -1140,10 +1074,7 @@
             var jobPrefix = trim(jobNameEdit.text) || pname;
             var jn = d.compName + " [" + d.rqIndex + "]";
             if (d.isMmr)
-                jn += " (MMR " + d.startFrame + "-" + d.endFrame + ")";
-            else if (d.isBatchSlice)
-                jn += " (Split " + (d.sliceIndex + 1) + "/" + d.taskCount
-                    + " \u2014 frames " + d.startFrame + "-" + d.endFrame + ")";
+                jn += " (MMR \u00d7" + d.taskCount + ")";
 
             // ── JobInfo ────────────────────────────────────────────────────
             var si = File(tf + "ae_submit_info.job"); si.open("w");
@@ -1163,15 +1094,12 @@
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
                 si.writeln("MachineLimit=1");
-            } else if (d.isMmr) {
+            } else {
+                // MMR: tasks are virtual 1-N; actual frame range passed via ExtraInfoKeyValue
                 si.writeln("Frames=1-"  + d.taskCount);
                 si.writeln("ChunkSize=1");
                 si.writeln("MachineLimit=0");
                 si.writeln("ExtraInfoKeyValue0=FrameRangeOverride=" + d.startFrame + "-" + d.endFrame);
-            } else {
-                var sliceLen = d.endFrame - d.startFrame + 1;
-                si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
-                si.writeln("ChunkSize=" + sliceLen);
             }
 
             for (var j = 1; j <= rq.numOutputModules; j++)
@@ -1190,8 +1118,7 @@
                 pi.writeln("MultiMachineEndFrame="   + d.endFrame);
             } else {
                 pi.writeln("MultiMachineMode=false");
-            }
-            pi.writeln("Version="             + aeVer);
+            }            pi.writeln("Version="             + aeVer);
             pi.writeln("SubmittedFromVersion=" + app.version);
             pi.writeln("MultiProcess=false");
             if (parseInt(aeVer) > 8)
