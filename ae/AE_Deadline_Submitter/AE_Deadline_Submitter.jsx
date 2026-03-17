@@ -4,22 +4,24 @@
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
 //
-// Post-render encoding: optional ffmpeg CommandLine job submitted as a
-// Deadline dependent job (fires automatically when the AE render completes).
+// Post-render encoding: optional ffmpeg job submitted as a Deadline dependent
+// job using the Deadline FFmpeg plugin (Plugin=FFmpeg). The plugin resolves the
+// ffmpeg binary from its own repo configuration — no hardcoded exe paths needed.
 // Applies to image sequence items only; movie items are skipped silently.
-// ffmpeg executable paths: Windows C:\ProgramData\chocolatey\bin\ffmpeg.exe,
-//                          macOS   /opt/homebrew/bin/ffmpeg
 //
 // v0.8.0 — Compile Movie panel replaced with two-button layout: "Render Settings…" dialog
 //           and "Destination…" picker. Settings summary shown inline next to each button.
 //           Job panel Name/Priority labels now share a fixed width so inputs are aligned.
+// v0.8.2 — Encode jobs switched from Plugin=CommandLine to Plugin=FFmpeg.
+//           buildFfmpegArgs() replaced by buildFfmpegPluginInfo(); hardcoded exe
+//           paths removed. Deadline path-maps InputFile0/OutputFile cross-platform.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.8.1";
+    var SCRIPT_VERSION = "v0.8.2";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -306,31 +308,31 @@
         {
             label:     "ProRes 422 Proxy",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 0 -qscale:v 13 -pix_fmt yuv422p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
+            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_proxy"
         },
         {
             label:     "ProRes 422 HQ",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 3 -qscale:v 9 -pix_fmt yuv422p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
+            codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores422hq"
         },
         {
             label:     "ProRes 4444",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuv444p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores4444"
         },
         {
             label:     "ProRes 4444 + Alpha",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -qscale:v 9 -pix_fmt yuva444p10le -vendor apl0 -colorspace bt709 -color_primaries bt709 -color_trc bt709",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores4444a"
         },
         {
             label:     "H.264",
             ext:       "mp4",
-            codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart",
+            codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart",
             suffix:    "_h264"
         }
     ];
@@ -347,45 +349,63 @@
         return labels;
     }
 
-    function buildFfmpegArgs(d, preset, halfRes, outputDir) {
-        var cleanPath  = stripTrailingFrameNumber(d.outputPath);
-        var inputPat   = bracketsToFfmpegPattern(cleanPath.replace(/\\/g, "/"));
+    function bracketsToDeadlinePadding(p) {
+        // Converts AE bracket notation _[####] or .[####] to ffmpeg %0Nd pattern
+        // e.g. Project_Comp_[####].exr -> Project_Comp_%04d.exr
+        var bs = p.indexOf("[#");
+        if (bs < 0) return p;
+        var be = p.indexOf("#]", bs);
+        if (be < 0) return p;
+        var count = be - bs;   // number of # chars = padding width
+        return p.substring(0, bs) + "%" + "0" + count + "d" + p.substring(be + 2);
+    }
 
-        var cleanFwd   = cleanPath.replace(/\\/g, "/");
+    function buildFfmpegPluginInfo(d, preset, halfRes, outputDir) {
+        var cleanPath = stripTrailingFrameNumber(d.outputPath);
+        var cleanFwd  = cleanPath.replace(/\\/g, "/");
+
+        // InputFile0: convert _[####] -> _%04d (ffmpeg sequence pattern)
+        var inputFile = bracketsToDeadlinePadding(cleanFwd);
+
+        // Output filename: strip _[####] block entirely, swap extension
         var lastSlash  = cleanFwd.lastIndexOf("/");
         var fname      = lastSlash >= 0 ? cleanFwd.substring(lastSlash + 1) : cleanFwd;
-        var bracketIdx = fname.indexOf(".[");
-        if (bracketIdx < 0) bracketIdx = fname.indexOf("_[");
-        var dotIdx     = fname.lastIndexOf(".");
-        var baseName   = bracketIdx >= 0 ? fname.substring(0, bracketIdx)
-                       : (dotIdx >= 0    ? fname.substring(0, dotIdx) : fname);
+        var bracketIdx = fname.indexOf("_[#");
+        if (bracketIdx < 0) bracketIdx = fname.indexOf(".[#");
+        var baseName   = bracketIdx >= 0 ? fname.substring(0, bracketIdx) : fname;
 
         var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
         var defaultDir = (function() {
             var up = seqFolder.lastIndexOf("/");
             return up >= 0 ? seqFolder.substring(0, up) : seqFolder;
         }());
-        var outDirFwd  = (outputDir != "" ? outputDir : defaultDir);
-        outDirFwd = outDirFwd.replace(/\\/g, "/");
-        if (outDirFwd.charAt(outDirFwd.length - 1) == "/") outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
+        var outDirFwd = (outputDir != "" ? outputDir : defaultDir).replace(/\\/g, "/");
+        if (outDirFwd.charAt(outDirFwd.length - 1) == "/")
+            outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
 
         var outputFile = outDirFwd + "/" + baseName + "." + preset.ext;
-        var scaleArg   = halfRes ? "-vf scale=iw/2:ih/2 " : "";
-        var fps        = d.fps + "";
-        var sf         = d.startFrame + "";
 
+        // Plugin command order (confirmed from FFmpeg.py source):
+        //   [InputArgs0]  -i [InputFile0]  [OutputArgs]  -y [OutputFile]
+        // -framerate, -start_number and -gamma are pre-i demuxer/input flags
+        // so they all go in InputArgs0.
+        // -y is hardcoded by the plugin -- do not write it.
+        //
+        // EXR gamma: -gamma 2.4 is deprecated in ffmpeg 8 but still functional.
+        // AE bakes a Rec.709 display transform (gamma ~2.4) into exported EXRs.
+        // ffmpeg decodes EXR as linear light by default, which darkens the output.
+        // -gamma 2.4 corrects this at the decoder level before colour conversion.
+        // The lutrgb alternative contains colons which break the PluginInfo parser.
         var srcExt   = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
-        // ffmpeg assumes EXR is linear light by default and linearises on decode,
-        // which darkens AE-exported EXRs that already have a Rec.709 display
-        // transform baked in. -gamma 2.4 matches the Rec.709 transfer curve.
-        var gammaArg = (srcExt == "exr") ? "-gamma 2.4 " : "";
+        var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
+        var fps      = d.fps + "";
 
-        return "-y -framerate " + fps + " -start_number " + sf
-             + " " + gammaArg
-             + "-i \"" + inputPat + "\" "
-             + scaleArg
-             + preset.codecArgs
-             + " \"" + outputFile + "\"";
+        return {
+            inputFile:  inputFile,
+            inputArgs:  "-framerate " + fps + " -start_number " + d.startFrame + gammaArg,
+            outputFile: outputFile,
+            outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs
+        };
     }
 
 
@@ -917,20 +937,18 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function submitEncodeJob(jobIds, d, batchName, pri) {
-        var preset      = getPresetByLabel(initEncodePreset);
-        var outputDir   = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
-        var ffArgs      = buildFfmpegArgs(d, preset, initEncodeHalf, outputDir);
-        var tf          = getTempFolder();
-        var outDirForJob = outputDir != ""
-                        ? outputDir
-                        : File(stripTrailingFrameNumber(d.outputPath)).parent.fsName;
+        var preset    = getPresetByLabel(initEncodePreset);
+        var outputDir = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
+        var info      = buildFfmpegPluginInfo(d, preset, initEncodeHalf, outputDir);
+        var tf        = getTempFolder();
 
         var encJobName = d.compName + " [" + d.rqIndex + "] - " + preset.label
                        + (initEncodeHalf ? " Half" : "");
 
+        // ── JobInfo ───────────────────────────────────────────────────────────
         var si = File(tf + "ae_enc_submit_" + d.rqIndex + ".job");
         si.open("w");
-        si.writeln("Plugin=CommandLine");
+        si.writeln("Plugin=FFmpeg");
         si.writeln("Name="            + encJobName);
         si.writeln("BatchName="       + batchName);
         si.writeln("Comment="         + initComment);
@@ -947,17 +965,19 @@
         if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
         si.close();
 
-        var ffmpegExe = (system.osName == "MacOS")
-            ? "/opt/homebrew/bin/ffmpeg"
-            : "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe";
-
+        // ── PluginInfo ────────────────────────────────────────────────────────
+        // Key names confirmed from FFmpeg.py source (GetPluginInfoEntryWithDefault).
+        // Command order: [InputArgs0] -i [InputFile0] [OutputArgs] -y [OutputFile]
+        // Deadline path-maps InputFile0 and OutputFile cross-platform automatically.
+        // -y is hardcoded by the plugin; ReplacePadding0=false because we supply
+        // the %0Nd pattern ourselves via bracketsToDeadlinePadding().
         var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + ".job");
         pi.open("w");
-        pi.writeln("Executable=" + ffmpegExe);
-        pi.writeln("Arguments="        + ffArgs);
-        pi.writeln("StartupDirectory=" + outDirForJob);
-        pi.writeln("Shell=default");
-        pi.writeln("ShellExecute=false");
+        pi.writeln("InputFile0="    + info.inputFile);
+        pi.writeln("InputArgs0="    + info.inputArgs);
+        pi.writeln("ReplacePadding0=false");
+        pi.writeln("OutputFile="    + info.outputFile);
+        pi.writeln("OutputArgs="    + info.outputArgs);
         pi.close();
 
         callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
