@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -618,14 +618,14 @@
 
     // ── Job panel ─────────────────────────────────────────────────────────────
 
-    var jobP = submitTab.add("panel", undefined, "Job");
+    var jobP = submitTab.add("panel", undefined, "");
     jobP.orientation   = "column";
     jobP.alignChildren = ["fill", "top"];
-    jobP.margins       = [10, 16, 10, 8];
+    jobP.margins       = [10, 10, 10, 8];
     jobP.spacing       = 5;
 
     var nameRow = makeRow(jobP);
-    addLabel(nameRow, "Name");
+    addLabel(nameRow, "Job Name");
     var projDisplay = (app.project && app.project.file)
         ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
@@ -636,7 +636,7 @@
     addLabel(commentRow, "Comment");
     var etComment = commentRow.add("edittext", undefined, initComment);
     etComment.alignment = ["fill", "center"];
-    etComment.helpTip   = "Optional note attached to all jobs in this submission.";
+    etComment.helpTip   = "Optional note attached to all jobs.";
     etComment.onChange = function() {
         initComment = etComment.text;
         setIniSetting("Comment", initComment);
@@ -654,31 +654,41 @@
 
     // ── Post-Render panel ─────────────────────────────────────────────────────
 
-    var encP = submitTab.add("panel", undefined, "Post-Render");
+    var encP = submitTab.add("panel", undefined, "");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
-    encP.margins       = [10, 16, 10, 8];
+    encP.margins       = [10, 8, 10, 8];
     encP.spacing       = 5;
     encP.helpTip       = "Encode rendered output to movie files upon completion.";
 
-    // Summary label shown on the Settings button in the main panel
+    // Summary always shows current config regardless of enabled state
     function encodeSettingsSummary() {
-        if (!initEncodeEnabled) return "Off";
         var res = initEncodeHalf ? "Half" : "Full";
         return initEncodePreset + " \u00b7 " + res;
     }
 
     var encBtnRow = makeRow(encP);
-    addLabel(encBtnRow, "Settings");
+    addLabel(encBtnRow, "Post-Render");
+    var cbEncEnabled = encBtnRow.add("checkbox", undefined, "");
+    cbEncEnabled.value   = initEncodeEnabled;
+    cbEncEnabled.helpTip = "Enable post-render encoding.";
+    cbEncEnabled.size    = [20, 20];
     var btnEncSettings = encBtnRow.add("button", undefined, encodeSettingsSummary());
     btnEncSettings.alignment = ["fill", "center"];
-    btnEncSettings.helpTip   = "Configure post-render codec, resolution, destination and output options.";
+    btnEncSettings.helpTip   = "Configure post-render output options.";
+    btnEncSettings.enabled   = initEncodeEnabled;
+
+    cbEncEnabled.onClick = function() {
+        initEncodeEnabled      = cbEncEnabled.value;
+        btnEncSettings.enabled = initEncodeEnabled;
+        saveEncodeSettings();
+    };
 
 
     // ── Encoding settings dialog ──────────────────────────────────────────────
 
     function openEncodeSettingsDialog(anchorBounds) {
-        var dlg = new Window("dialog", "Encoding Settings", undefined, { resizeable: false });
+        var dlg = new Window("dialog", "Ffmpeg Settings", undefined, { resizeable: false });
         dlg.orientation   = "column";
         dlg.alignChildren = ["fill", "top"];
         dlg.spacing       = 10;
@@ -695,16 +705,12 @@
         lbCodec.size = [LABEL_W, 20];
         var dlgDdCodec = codecGrp.add("dropdownlist", undefined);
         dlgDdCodec.alignment = ["fill", "center"];
-        dlgDdCodec.helpTip   = "Select a codec, or \"Off\" to skip post-render encoding.\n"
-                             + "ProRes outputs 10-bit .mov; H.264 outputs 8-bit .mp4.";
-        dlgDdCodec.add("item", "Off");
+        dlgDdCodec.helpTip   = "Select a codec.\nProRes outputs Trillions; \nH.264 outputs Millions.";
         var pLabels = getPresetLabels();
         for (var i = 0; i < pLabels.length; i++) dlgDdCodec.add("item", pLabels[i]);
         dlgDdCodec.selection = 0;
-        if (initEncodeEnabled) {
-            for (var i = 0; i < dlgDdCodec.items.length; i++) {
-                if (dlgDdCodec.items[i].text == initEncodePreset) { dlgDdCodec.selection = i; break; }
-            }
+        for (var i = 0; i < dlgDdCodec.items.length; i++) {
+            if (dlgDdCodec.items[i].text == initEncodePreset) { dlgDdCodec.selection = i; break; }
         }
 
         // ── Resolution ─────────────────────────────────────────────────────────
@@ -716,7 +722,7 @@
         var dlgDdRes = resGrp.add("dropdownlist", undefined, ["Full", "Half"]);
         dlgDdRes.alignment = ["fill", "center"];
         dlgDdRes.selection = initEncodeHalf ? 1 : 0;
-        dlgDdRes.helpTip   = "Half scales output to 50% via ffmpeg -vf scale=iw/2:ih/2.";
+        dlgDdRes.helpTip   = "Full - match source. \nHalf - shrink resolution 50%";
 
         // ── Destination ────────────────────────────────────────────────────────
         var destGrp = dlg.add("group");
@@ -732,7 +738,7 @@
 
         var dlgBtnDest = destGrp.add("button", undefined, dlgEncodeDestLabel());
         dlgBtnDest.alignment = ["fill", "center"];
-        dlgBtnDest.helpTip   = "Choose a folder for encoded files. Default places output next to source.";
+        dlgBtnDest.helpTip   = "Choose a folder for encoded files. \nDefault places next to source.";
 
         var dlgBtnDestReset = destGrp.add("button", undefined, "\u00d7");
         dlgBtnDestReset.size    = [11, 22];
@@ -774,7 +780,7 @@
         // ── Only encode image sequences ────────────────────────────────────────
         var dlgCbSeqOnly = dlg.add("checkbox", undefined, "Only encode image sequences");
         dlgCbSeqOnly.value   = initEncodeSeqOnly;
-        dlgCbSeqOnly.helpTip = "When checked, only image sequence outputs are encoded.\n"
+        dlgCbSeqOnly.helpTip = "If checked, only image sequence outputs are encoded.\n"
                              + "Movie outputs (.mov, .mp4) are skipped.";
 
         // ── Divider ────────────────────────────────────────────────────────────
@@ -790,13 +796,7 @@
         var dlgBtnSave   = btnRow.add("button", undefined, "Save",   { name: "ok"     });
 
         dlgBtnSave.onClick = function() {
-            var sel = dlgDdCodec.selection;
-            if (sel && sel.index > 0) {
-                initEncodeEnabled = true;
-                initEncodePreset  = sel.text;
-            } else {
-                initEncodeEnabled = false;
-            }
+            if (dlgDdCodec.selection) initEncodePreset = dlgDdCodec.selection.text;
             initEncodeHalf    = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
             initEncodeSeqOnly = dlgCbSeqOnly.value;
             saveEncodeSettings();
@@ -836,6 +836,8 @@
 
     btnEncSettings.onClick = function() {
         if (openEncodeSettingsDialog(this.screenBounds) == 1) {
+            cbEncEnabled.value     = initEncodeEnabled;
+            btnEncSettings.enabled = initEncodeEnabled;
             this.text = encodeSettingsSummary();
             this.parent.layout.layout(true);
         }
@@ -896,10 +898,10 @@
 
     // ── Worker Settings ──────────────────────────────────────────────────────
 
-    var detP = settingsTab.add("panel", undefined, "Worker Settings");
+    var detP = settingsTab.add("panel", undefined, "Workers");
     detP.orientation   = "column";
     detP.alignChildren = ["fill", "top"];
-    detP.margins       = [10, 16, 10, 8];
+    detP.margins       = [10, 10, 10, 10];
     detP.spacing       = 6;
 
     // On job complete always defaults to Nothing — no UI needed
@@ -1145,9 +1147,11 @@
 
             var batch = sharedBatch;
 
-            var jn = d.compName + " - " + outputBaseName(d.outputPath);
+            var jn = d.compName;
             if (d.isMmr)
-                jn += " (MMR \u00d7" + d.taskCount + ")";
+                jn += " (Multi-Machine) " + d.startFrame + "-" + d.endFrame + " frames";
+            else
+                jn += " (Movie) " + d.startFrame + "-" + d.endFrame + " frames";
 
             // ── JobInfo ────────────────────────────────────────────────────
             var si = File(tf + "ae_submit_info.job"); si.open("w");
