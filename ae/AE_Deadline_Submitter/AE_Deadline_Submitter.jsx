@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -15,13 +15,15 @@
 // v0.8.2 — Encode jobs switched from Plugin=CommandLine to Plugin=FFmpeg.
 //           buildFfmpegArgs() replaced by buildFfmpegPluginInfo(); hardcoded exe
 //           paths removed. Deadline path-maps InputFile0/OutputFile cross-platform.
+// v0.9.0 — Workers field removed. MMR task count auto-detected at submit time
+//           from pool/whitelist. Removed MMRTaskCount INI key.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.8.2";
+    var SCRIPT_VERSION = "v0.9.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -29,6 +31,7 @@
     var reloadBusy     = false;  // double-click guard for submit
 
     var poolList = [];
+    var DEFAULT_TASK_COUNT = 5;  // fallback when pool query fails
 
 
     // ── Utilities ─────────────────────────────────────────────────────────────
@@ -272,6 +275,7 @@
         setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
         setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
         setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
+        setIniSetting("EncodeSeqOnly",      toBooleanString(initEncodeSeqOnly));
     }
 
 
@@ -284,7 +288,7 @@
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initAutoConnect     = parseBool(getIniSetting("AutoConnect",     "true"));
-    var initMMRTaskCount    = clampValue(parseInt(getIniSetting("MMRTaskCount", "5")), 1, 20);
+    var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
 
     // OnJobComplete hardcoded; SeqMode removed — MMR always used for image sequences
     var initOnJobComplete   = "Nothing";
@@ -294,6 +298,7 @@
     var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
     var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
     var initEncodeSeparateBatch = parseBool(getIniSetting("EncodeSeparateBatch", "true"));
+    var initEncodeSeqOnly       = parseBool(getIniSetting("EncodeSeqOnly",      "true"));
 
     // Pool is hardcoded
     var POOL = "ae";
@@ -408,6 +413,43 @@
     }
 
 
+    // ── Auto-detect MMR task count ────────────────────────────────────────────
+
+    // Returns the number of machines available for MMR tasks.
+    // If a whitelist is active, uses the whitelist count.
+    // Otherwise queries the pool. Falls back to DEFAULT_TASK_COUNT.
+    function detectTaskCount() {
+        // Whitelist active: non-empty machine list with deny-list mode OFF
+        if (initMachineList != "" && !initIsBlacklist) {
+            var machines = initMachineList.split(",");
+            var count = 0;
+            for (var i = 0; i < machines.length; i++) {
+                if (trim(machines[i]) != "") count++;
+            }
+            if (count > 0) {
+                if (initWorkerLimit > 0 && initWorkerLimit < count)
+                    count = initWorkerLimit;
+                return count;
+            }
+        }
+
+        // Query pool
+        try {
+            var result = callDeadlineCommand('-GetSlaveNamesInPool "' + POOL + '"');
+            var names  = deadlineStringToArray(result);
+            if (names.length > 0) {
+                var poolCount = names.length;
+                if (initWorkerLimit > 0 && initWorkerLimit < poolCount)
+                    poolCount = initWorkerLimit;
+                return poolCount;
+            }
+        } catch (e) {
+            // Pool query failed — fall through to default
+        }
+        return DEFAULT_TASK_COUNT;
+    }
+
+
     // ── Validation ────────────────────────────────────────────────────────────
 
     function GetQueuedCompCount() {
@@ -481,7 +523,11 @@
 
             var outputPath     = rq.outputModule(1).file.fsName;
             var outputFilename = getOutputFilename(outputPath);
-            var encodeLabel    = (!isMovie && initEncodeEnabled) ? "\u2713" : "\u2014";
+            var encodeLabel    = (initEncodeEnabled && (!initEncodeSeqOnly || !isMovie)) ? "\u2713" : "\u2014";
+
+            // Cap MMR task count to total frames — never more tasks than frames
+            var totalFrames   = ef - sf + 1;
+            var itemTaskCount = isMovie ? 1 : Math.min(taskCount, totalFrames);
 
             items.push({
                 rqIndex:          i,
@@ -494,7 +540,7 @@
                 numOutputModules: rq.numOutputModules,
                 isMovie:          isMovie,
                 isMmr:            !isMovie,
-                taskCount:        taskCount,
+                taskCount:        itemTaskCount,
                 encodeLabel:      encodeLabel
             });
         }
@@ -565,40 +611,39 @@
     var nameRow = makeRow(jobP);
     addLabel(nameRow, "Name");
     var projDisplay = (app.project && app.project.file)
-        ? replaceAll(app.project.file.name, "%20", " ") : "Untitled";
+        ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment = ["fill", "center"];
-    jobNameEdit.helpTip   = "Job name prefix. Each item submits as \"<name> [RQ#]\".\nDefaults to the project filename. Edit to override.";
+    jobNameEdit.helpTip   = "Job name  - defaults to the project filename.";
 
-    var priTaskRow = makeRow(jobP);
-    addLabel(priTaskRow, "Priority");
-    var etPri = priTaskRow.add("edittext", undefined, initPriority + "");
+    var commentRow = makeRow(jobP);
+    addLabel(commentRow, "Comment");
+    var etComment = commentRow.add("edittext", undefined, initComment);
+    etComment.alignment = ["fill", "center"];
+    etComment.helpTip   = "Optional note attached to all jobs in this submission.";
+    etComment.onChange = function() {
+        initComment = etComment.text;
+        setIniSetting("Comment", initComment);
+    };
+
+    var priRow = makeRow(jobP);
+    addLabel(priRow, "Priority");
+    var etPri = priRow.add("edittext", undefined, initPriority + "");
     etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
     };
-    var priTaskSpacer = priTaskRow.add("statictext", undefined, "");
-    priTaskSpacer.alignment = ["fill", "center"];
-    priTaskRow.add("statictext", undefined, "Workers");
-    var etTaskCount = priTaskRow.add("edittext", undefined, clampValue(initMMRTaskCount, 1, 20) + "");
-    etTaskCount.size    = [40, 20];
-    etTaskCount.helpTip = "Number of farm workers to render simultaneously via Multi-Machine Render. Clamped 1\u201320.";
-    etTaskCount.onChange = function() {
-        this.text = clampValue(parseInt(this.text), 1, 20) + "";
-        initMMRTaskCount = parseInt(this.text);
-        setIniSetting("MMRTaskCount", initMMRTaskCount + "");
-    };
 
 
-    // ── Compile Images panel ──────────────────────────────────────────────────
+    // ── Post-Render panel ─────────────────────────────────────────────────────
 
-    var encP = submitTab.add("panel", undefined, "Compile Images");
+    var encP = submitTab.add("panel", undefined, "Post-Render");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
     encP.margins       = [10, 16, 10, 8];
     encP.spacing       = 5;
-    encP.helpTip       = "Automatically encode image sequences to movies upon completion.";
+    encP.helpTip       = "Encode rendered output to movie files upon completion.";
 
     // ── Encode summary helpers ────────────────────────────────────────────────
     function encodeSettingsSummary() {
@@ -613,24 +658,29 @@
         return truncatePath(initEncodeOutputPath, 38);
     }
 
-    // ── Render Settings row ───────────────────────────────────────────────────
+    // Helper to sync Destination button enabled state with encode on/off
+    function updateDestState() {
+        btnDestPick.enabled = initEncodeEnabled;
+    }
+
+    // ── Codec row ─────────────────────────────────────────────────────────────
     var encBtnRow = makeRow(encP);
-    addLabel(encBtnRow, "Render Settings");
+    addLabel(encBtnRow, "Settings");
     var btnEncSettings = encBtnRow.add("button", undefined, encodeSettingsSummary());
     btnEncSettings.alignment = ["fill", "center"];
-    btnEncSettings.helpTip   = "Choose codec, resolution, and batch grouping for post-render encoding of image sequences.";
+    btnEncSettings.helpTip   = "Configure post-render codec, resolution and ouput.";
 
     // ── Destination row ───────────────────────────────────────────────────────
     var destBtnRow = makeRow(encP);
     addLabel(destBtnRow, "Destination");
     var btnDestPick = destBtnRow.add("button", undefined, encodeDestLabel());
     btnDestPick.alignment = ["fill", "center"];
-    btnDestPick.helpTip   = "Choose a folder for encoded files.\nLeave unset to place output next to the image sequence folder.";
+    btnDestPick.helpTip   = "Choose a folder for encoded files.\nDefault places output next to source.";
 
 
-    // ── Compile Movie dialog ──────────────────────────────────────────────────
+    // ── Encoding settings dialog ──────────────────────────────────────────────
     function openEncodeSettingsDialog() {
-        var dlg = new Window("dialog", "Render Settings", undefined, { resizeable: false });
+        var dlg = new Window("dialog", "Encoding Settings", undefined, { resizeable: false });
         dlg.orientation   = "column";
         dlg.alignChildren = ["fill", "top"];
         dlg.spacing       = 8;
@@ -643,9 +693,9 @@
         codecGrp.add("statictext", undefined, "Codec").size = [80, 20];
         var dlgDdCodec = codecGrp.add("dropdownlist", undefined);
         dlgDdCodec.alignment = ["fill", "center"];
-        dlgDdCodec.helpTip   = "Select a codec, or \"None\" to skip post-render encoding.\n"
+        dlgDdCodec.helpTip   = "Select a codec, or \"Off\" to skip post-render encoding.\n"
                              + "ProRes outputs 10-bit .mov; H.264 outputs 8-bit .mp4.";
-        dlgDdCodec.add("item", "None");
+        dlgDdCodec.add("item", "Off");
         var pLabels = getPresetLabels();
         for (var i = 0; i < pLabels.length; i++) dlgDdCodec.add("item", pLabels[i]);
         dlgDdCodec.selection = 0;
@@ -671,6 +721,11 @@
         dlgCbSepBatch.helpTip = "Encode jobs grouped in their own batch (\"Project \u2014 Encoding\").\n"
                               + "When off, they share the AE render batch.";
 
+        var dlgCbSeqOnly = dlg.add("checkbox", undefined, "Only encode image sequences");
+        dlgCbSeqOnly.value   = initEncodeSeqOnly;
+        dlgCbSeqOnly.helpTip = "When checked, only image sequence outputs are encoded.\n"
+                             + "When unchecked, all render items are encoded.";
+
         // Buttons
         var btnRow = dlg.add("group");
         btnRow.orientation   = "row";
@@ -689,6 +744,7 @@
             }
             initEncodeHalf          = dlgRbHalf.value;
             initEncodeSeparateBatch = dlgCbSepBatch.value;
+            initEncodeSeqOnly       = dlgCbSeqOnly.value;
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -701,6 +757,7 @@
     btnEncSettings.onClick = function() {
         if (openEncodeSettingsDialog() == 1) {
             this.text = encodeSettingsSummary();
+            updateDestState();
             this.parent.layout.layout(true);
         }
     };
@@ -715,13 +772,16 @@
         }
     };
 
+    // Set initial Destination enabled state
+    updateDestState();
+
 
     // ── Submit button ─────────────────────────────────────────────────────────
 
     var btnSubmit = submitTab.add("button", undefined, "Submit to Deadline");
     btnSubmit.alignment   = ["fill", "top"];
     btnSubmit.preferredSize.height = 32;
-    btnSubmit.helpTip     = "Submit all queued render queue items to Deadline.";
+    btnSubmit.helpTip     = "Submit active render queue items to Deadline.";
     btnSubmit.onClick     = function() {
         try { submitMain(); } catch (e) {
             setStatus("Submit error: " + e.message, "error");
@@ -768,22 +828,13 @@
     settingsTab.margins       = [8, 10, 8, 8];
 
 
-    // ── Job Details ───────────────────────────────────────────────────────────
+    // ── Worker Settings ──────────────────────────────────────────────────────
 
-    var detP = settingsTab.add("panel", undefined, "Job Details");
+    var detP = settingsTab.add("panel", undefined, "Worker Settings");
     detP.orientation   = "column";
     detP.alignChildren = ["fill", "top"];
     detP.margins       = [10, 16, 10, 8];
     detP.spacing       = 6;
-
-    var commentRow = makeRow(detP);
-    addLabel(commentRow, "Comment");
-    var etComment = commentRow.add("edittext", undefined, initComment);
-    etComment.alignment = ["fill", "center"];
-    etComment.onChange = function() {
-        initComment = etComment.text;
-        setIniSetting("Comment", initComment);
-    };
 
     // On job complete always defaults to Nothing — no UI needed
     var ddOnJobComplete = { selection: { text: "Nothing" } };
@@ -792,7 +843,7 @@
     addLabel(machRow, "Machine list");
     var etMachList = machRow.add("edittext", undefined, initMachineList);
     etMachList.alignment = ["fill", "center"];
-    etMachList.helpTip   = "Comma-separated machine names for allow/deny filtering.";
+    etMachList.helpTip   = "Enable or disable specific workers.";
     var btMachBrowse = machRow.add("button", undefined, "\u2026");
     btMachBrowse.size    = [28, 20];
     btMachBrowse.helpTip = "Browse Deadline machine list.";
@@ -804,6 +855,23 @@
     etMachList.onChange = function() {
         initMachineList = etMachList.text;
         setIniSetting("MachineList", initMachineList);
+    };
+
+    var limitRow = makeRow(detP);
+    addLabel(limitRow, "Machine limit");
+    var etWorkerLimit = limitRow.add("edittext", undefined, initWorkerLimit == 0 ? "" : initWorkerLimit + "");
+    etWorkerLimit.size    = [40, 20];
+    etWorkerLimit.helpTip = "Maximum number of workers per job. Leave empty to use all available AE machines.";
+    etWorkerLimit.onChange = function() {
+        var v = parseInt(this.text);
+        if (isNaN(v) || v <= 0) {
+            initWorkerLimit = 0;
+            this.text = "";
+        } else {
+            initWorkerLimit = v;
+            this.text = v + "";
+        }
+        setIniSetting("WorkerLimit", initWorkerLimit + "");
     };
 
     var cbDenyList = detP.add("checkbox", undefined, "Machine list is deny list");
@@ -984,9 +1052,6 @@
         // Lock out double-clicks during submit
         reloadBusy = true;
 
-        // Read queue at submit time
-        var itemData = collectQueueItems(initMMRTaskCount);
-
         try {
 
         if (!app.project)      { alert("A project must be open."); return; }
@@ -1001,20 +1066,6 @@
             alert("Duplicate comp names detected in the render queue.\n" +
                   "Deadline's AfterEffects plugin identifies comps by name \u2014 duplicates will cause incorrect renders.");
             return;
-        }
-
-        for (var i = 0; i < itemData.length; i++) {
-            if (itemData[i].startFrame > itemData[i].endFrame) {
-                alert("Invalid frame range for: " + itemData[i].compName); return;
-            }
-        }
-
-        for (var i = 0; i < itemData.length; i++) {
-            if (isLocal(itemData[i].outputPath)) {
-                if (!confirm("Output path for \"" + itemData[i].compName + "\" appears to be local:\n" +
-                             itemData[i].outputPath + "\n\nFarm workers may not reach it. Continue?")) return;
-                break;
-            }
         }
 
         if (isLocal(app.project.file.fsName))
@@ -1047,6 +1098,25 @@
             } catch (e) {
                 setStatus("Cannot connect to Deadline: " + e.message, "error");
                 return;
+            }
+        }
+
+        // Auto-detect task count (requires connection)
+        setStatus("Detecting available workers\u2026", "running");
+        var taskCount = detectTaskCount();
+        var itemData  = collectQueueItems(taskCount);
+
+        for (var i = 0; i < itemData.length; i++) {
+            if (itemData[i].startFrame > itemData[i].endFrame) {
+                alert("Invalid frame range for: " + itemData[i].compName); return;
+            }
+        }
+
+        for (var i = 0; i < itemData.length; i++) {
+            if (isLocal(itemData[i].outputPath)) {
+                if (!confirm("Output path for \"" + itemData[i].compName + "\" appears to be local:\n" +
+                             itemData[i].outputPath + "\n\nFarm workers may not reach it. Continue?")) return;
+                break;
             }
         }
 
@@ -1154,7 +1224,7 @@
                 numOK++;
 
                 // Encode: image sequences only (movie items always skipped)
-                if (initEncodeEnabled && !d.isMovie) {
+                if (initEncodeEnabled && (!initEncodeSeqOnly || !d.isMovie)) {
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         if (!encodeMap[d.outputPath]) {
