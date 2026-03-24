@@ -28,7 +28,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v0.9.1";
+    var SCRIPT_VERSION = "v1.0";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -289,11 +289,13 @@
     }
 
     function saveEncodeSettings() {
-        setIniSetting("EncodeEnabled",    toBooleanString(initEncodeEnabled));
-        setIniSetting("EncodePreset",     initEncodePreset);
-        setIniSetting("EncodeHalf",       toBooleanString(initEncodeHalf));
-        setIniSetting("EncodeOutputPath", initEncodeOutputPath);
-        setIniSetting("EncodeSeqOnly",    toBooleanString(initEncodeSeqOnly));
+        setIniSetting("EncodeEnabled",       toBooleanString(initEncodeEnabled));
+        setIniSetting("EncodePreset",        initEncodePreset);
+        setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
+        setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
+        setIniSetting("EncodeSeqOnly",       toBooleanString(initEncodeSeqOnly));
+        setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
+        setIniSetting("EncodeAudio",          toBooleanString(initEncodeAudio));
     }
 
 
@@ -307,14 +309,17 @@
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
 
-    // OnJobComplete hardcoded; SeqMode removed — MMR always used for image sequences
+    // OnJobComplete hardcoded; SeqMode always Multi Machine (use Machine Limit to constrain)
     var initOnJobComplete   = "Nothing";
+    var initSeqMode         = "Multi Machine";
 
-    var initEncodeEnabled      = parseBool(getIniSetting("EncodeEnabled",      "false"));
-    var initEncodePreset       = getIniSetting("EncodePreset",       "ProRes 422 HQ");
-    var initEncodeHalf         = parseBool(getIniSetting("EncodeHalf",         "false"));
-    var initEncodeOutputPath   = getIniSetting("EncodeOutputPath",   "");
-    var initEncodeSeqOnly       = parseBool(getIniSetting("EncodeSeqOnly",      "true"));
+    var initEncodeEnabled        = parseBool(getIniSetting("EncodeEnabled",        "false"));
+    var initEncodePreset         = getIniSetting("EncodePreset",         "ProRes 422 HQ");
+    var initEncodeHalf           = parseBool(getIniSetting("EncodeHalf",           "false"));
+    var initEncodeOutputPath     = getIniSetting("EncodeOutputPath",     "");
+    var initEncodeSeqOnly        = parseBool(getIniSetting("EncodeSeqOnly",        "true"));
+    var initEncodeSeparateBatch  = parseBool(getIniSetting("EncodeSeparateBatch",  "false"));
+    var initEncodeAudio          = parseBool(getIniSetting("EncodeAudio",          "true"));
 
     // Pool is hardcoded
     var POOL = "ae";
@@ -380,6 +385,24 @@
         return p.substring(0, bs) + "%" + "0" + count + "d" + p.substring(be + 2);
     }
 
+    // Snaps AE's raw float frame rates to canonical ffmpeg rational strings.
+    // AE stores 23.976 as 23.9759979248047 (IEEE 754 of 24000/1001) — passing
+    // that float to ffmpeg is sloppy and can cause drift on long sequences.
+    function canonicalizeFps(fps) {
+        var f = parseFloat(fps);
+        if      (Math.abs(f - 23.976) < 0.01) return "24000/1001";
+        else if (Math.abs(f - 24)     < 0.01) return "24";
+        else if (Math.abs(f - 25)     < 0.01) return "25";
+        else if (Math.abs(f - 29.97)  < 0.01) return "30000/1001";
+        else if (Math.abs(f - 30)     < 0.01) return "30";
+        else if (Math.abs(f - 47.952) < 0.01) return "48000/1001";
+        else if (Math.abs(f - 48)     < 0.01) return "48";
+        else if (Math.abs(f - 59.94)  < 0.01) return "60000/1001";
+        else if (Math.abs(f - 60)     < 0.01) return "60";
+        // Non-standard rate — round to 3 decimal places to avoid float noise
+        return (Math.round(f * 1000) / 1000) + "";
+    }
+
     function buildFfmpegPluginInfo(d, preset, halfRes, outputDir) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
@@ -418,7 +441,7 @@
         // The lutrgb alternative contains colons which break the PluginInfo parser.
         var srcExt   = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
         var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
-        var fps      = d.fps + "";
+        var fps      = canonicalizeFps(d.fps);
 
         return {
             inputFile:  inputFile,
@@ -508,6 +531,32 @@
         return r;
     }
 
+    // ── Audio detection ──────────────────────────────────────────────────────
+
+    // Returns the filesystem path of the first enabled audio layer's source
+    // file in the given comp. Only checks top-level layers (not precomps).
+    // Returns "" if no audio layer is found or audio detection is off.
+    function findCompAudioSource(comp) {
+        if (!initEncodeAudio) return "";
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i);
+            if (!layer.hasAudio) continue;
+            // Only the speaker switch matters — eyeball (layer.enabled) controls
+            // video visibility, not audio. Artists often disable visibility on
+            // reference movies while keeping audio active.
+            if (!layer.audioEnabled) continue;
+            // Guide layers are reference-only and excluded from renders
+            if (layer.guideLayer) continue;
+            // Skip precomp layers — audio must be directly in this comp
+            if (layer.source && layer.source instanceof CompItem) continue;
+            // Must have a file on disk (skip solids, placeholders, etc.)
+            if (layer.source && layer.source.file) {
+                return layer.source.file.fsName;
+            }
+        }
+        return "";
+    }
+
     // ── Queue introspection ───────────────────────────────────────────────────
 
     function collectQueueItems(taskCount) {
@@ -543,7 +592,7 @@
 
             // Cap MMR task count to total frames — never more tasks than frames
             var totalFrames   = ef - sf + 1;
-            var itemTaskCount = isMovie ? 1 : Math.min(taskCount, totalFrames);
+            var itemTaskCount = isMovie ? 1 : (initSeqMode == "Multi Machine" ? Math.min(taskCount, totalFrames) : 1);
 
             items.push({
                 rqIndex:          i,
@@ -555,9 +604,10 @@
                 outputFilename:   outputFilename,
                 numOutputModules: rq.numOutputModules,
                 isMovie:          isMovie,
-                isMmr:            !isMovie,
+                isMmr:            !isMovie && (initSeqMode == "Multi Machine"),
                 taskCount:        itemTaskCount,
-                encodeLabel:      encodeLabel
+                encodeLabel:      encodeLabel,
+                audioPath:        findCompAudioSource(rq.comp)
             });
         }
         return items;
@@ -588,7 +638,7 @@
     // ── Shared row helpers ────────────────────────────────────────────────────
     // Single label width used across ALL panels on the Submit tab so every
     // input/button left-edges align in one consistent column.
-    var LABEL_W = [90, 20];
+    var LABEL_W = [70, 20];
 
     function makeRow(parent) {
         var g = parent.add("group");
@@ -613,7 +663,7 @@
     submitTab.orientation   = "column";
     submitTab.alignChildren = ["fill", "top"];
     submitTab.spacing       = 6;
-    submitTab.margins       = [8, 10, 8, 8];
+    submitTab.margins       = [10, 10, 8, 10];
 
 
     // ── Job panel ─────────────────────────────────────────────────────────────
@@ -621,7 +671,7 @@
     var jobP = submitTab.add("panel", undefined, "");
     jobP.orientation   = "column";
     jobP.alignChildren = ["fill", "top"];
-    jobP.margins       = [10, 10, 10, 8];
+    jobP.margins       = [10, 10, 10, 10];
     jobP.spacing       = 5;
 
     var nameRow = makeRow(jobP);
@@ -629,23 +679,14 @@
     var projDisplay = (app.project && app.project.file)
         ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
-    jobNameEdit.alignment = ["fill", "center"];
+    jobNameEdit.alignment          = ["fill", "center"];
+    jobNameEdit.preferredSize.height = 30;
     jobNameEdit.helpTip   = "Job name  - defaults to the project filename.";
-
-    var commentRow = makeRow(jobP);
-    addLabel(commentRow, "Comment");
-    var etComment = commentRow.add("edittext", undefined, initComment);
-    etComment.alignment = ["fill", "center"];
-    etComment.helpTip   = "Optional note attached to all jobs.";
-    etComment.onChange = function() {
-        initComment = etComment.text;
-        setIniSetting("Comment", initComment);
-    };
 
     var priRow = makeRow(jobP);
     addLabel(priRow, "Priority");
     var etPri = priRow.add("edittext", undefined, initPriority + "");
-    etPri.size    = [40, 20];
+    etPri.size    = [40, 30];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
@@ -657,14 +698,14 @@
     var encP = submitTab.add("panel", undefined, "");
     encP.orientation   = "column";
     encP.alignChildren = ["fill", "top"];
-    encP.margins       = [10, 8, 10, 8];
+    encP.margins       = [10, 10, 10, 10];
     encP.spacing       = 5;
     encP.helpTip       = "Encode rendered output to movie files upon completion.";
 
-    // Summary always shows current config regardless of enabled state
     function encodeSettingsSummary() {
         var res = initEncodeHalf ? "Half" : "Full";
-        return initEncodePreset + " \u00b7 " + res;
+        var aud = initEncodeAudio ? "Audio On" : "Audio Off";
+        return initEncodePreset + " \u00b7 " + res + " \u00b7 " + aud;
     }
 
     var encBtnRow = makeRow(encP);
@@ -673,38 +714,80 @@
     cbEncEnabled.value   = initEncodeEnabled;
     cbEncEnabled.helpTip = "Enable post-render encoding.";
     cbEncEnabled.size    = [20, 20];
-    var btnEncSettings = encBtnRow.add("button", undefined, encodeSettingsSummary());
-    btnEncSettings.alignment = ["fill", "center"];
-    btnEncSettings.helpTip   = "Configure post-render output options.";
-    btnEncSettings.enabled   = initEncodeEnabled;
+
+    var stEncLabel = encBtnRow.add("statictext", undefined, initEncodeEnabled ? encodeSettingsSummary() : "Off");
+    stEncLabel.alignment = ["fill", "center"];
+    stEncLabel.helpTip   = "Click to configure post-render settings.";
+
+    // Blue tint to signal clickability; lighter on hover like AE render queue
+    var ENC_BLUE       = [0.4, 0.6, 1.0];
+    var ENC_BLUE_HOVER = [0.6, 0.78, 1.0];
+    var ENC_GREY       = [0.6, 0.6, 0.6];
+    function setEncLabelColor(c) {
+        stEncLabel.graphics.foregroundColor = stEncLabel.graphics.newPen(
+            stEncLabel.graphics.PenType.SOLID_COLOR, c, 1
+        );
+    }
+    function tintEncLabel() { setEncLabelColor(initEncodeEnabled ? ENC_BLUE : ENC_GREY); }
+    tintEncLabel();
+
+    stEncLabel.addEventListener("mouseover", function() {
+        if (initEncodeEnabled) setEncLabelColor(ENC_BLUE_HOVER);
+    });
+    stEncLabel.addEventListener("mouseout", function() {
+        tintEncLabel();
+    });
 
     cbEncEnabled.onClick = function() {
-        initEncodeEnabled      = cbEncEnabled.value;
-        btnEncSettings.enabled = initEncodeEnabled;
+        initEncodeEnabled = cbEncEnabled.value;
+        stEncLabel.text   = initEncodeEnabled ? encodeSettingsSummary() : "Off";
+        tintEncLabel();
         saveEncodeSettings();
     };
+
+    // Click the label text to open settings
+    stEncLabel.addEventListener("click", function() {
+        if (openEncodeSettingsDialog(stEncLabel.screenBounds) == 1) {
+            cbEncEnabled.value = initEncodeEnabled;
+            stEncLabel.text    = initEncodeEnabled ? encodeSettingsSummary() : "Off";
+            tintEncLabel();
+            encBtnRow.layout.layout(true);
+        }
+    });
 
 
     // ── Encoding settings dialog ──────────────────────────────────────────────
 
     function openEncodeSettingsDialog(anchorBounds) {
-        var dlg = new Window("dialog", "Ffmpeg Settings", undefined, { resizeable: false });
+        var dlg = new Window("dialog", "Post-Render Settings", undefined, { resizeable: false });
         dlg.orientation   = "column";
-        dlg.alignChildren = ["fill", "top"];
+        dlg.alignChildren = ["center", "top"];
         dlg.spacing       = 10;
-        dlg.margins       = 16;
-        dlg.preferredSize.width = 255;
+        dlg.margins       = [10, 20, 10, 10];
 
-        var LABEL_W = 100;  // fixed label column width — keeps all controls aligned
+        // All direct children share this width so every row is pixel-identical.
+        // Two 150px panels + 10px gap + 10px panel margins each side = 340px content.
+        // Add outer panel border (~5px each side) → 355px matches the ref spec.
+        var COL_W = 355;  // shared width for every row
+        var DD_W  = 150;  // each codec / resolution panel (two fit side-by-side in COL_W)
+        var ET_W  = 305;  // destination edittext: COL_W minus panel margins (10) minus browse btn (30) minus spacing (6) minus borders (~4)
+        var BTN_W = 70;   // all three bottom buttons
 
-        // ── Codec ──────────────────────────────────────────────────────────────
-        var codecGrp = dlg.add("group");
-        codecGrp.orientation   = "row";
-        codecGrp.alignChildren = ["left", "center"];
-        var lbCodec = codecGrp.add("statictext", undefined, "Codec");
-        lbCodec.size = [LABEL_W, 20];
-        var dlgDdCodec = codecGrp.add("dropdownlist", undefined);
-        dlgDdCodec.alignment = ["fill", "center"];
+        // ── Codec + Resolution (side by side, equal width) ─────────────────────
+        var videoGrp = dlg.add("group");
+        videoGrp.orientation          = "row";
+        videoGrp.alignChildren        = ["left", "top"];
+        videoGrp.spacing              = 10;
+        videoGrp.preferredSize.width  = COL_W;
+
+        var codecPnl = videoGrp.add("panel", undefined, "Codec");
+        codecPnl.orientation          = "column";
+        codecPnl.alignChildren        = ["fill", "top"];
+        codecPnl.margins              = 10;
+        codecPnl.spacing              = 6;
+        codecPnl.preferredSize.width  = DD_W;
+        var dlgDdCodec = codecPnl.add("dropdownlist", undefined);
+        dlgDdCodec.preferredSize.width = DD_W;
         dlgDdCodec.helpTip   = "Select a codec.\nProRes outputs Trillions; \nH.264 outputs Millions.";
         var pLabels = getPresetLabels();
         for (var i = 0; i < pLabels.length; i++) dlgDdCodec.add("item", pLabels[i]);
@@ -713,41 +796,39 @@
             if (dlgDdCodec.items[i].text == initEncodePreset) { dlgDdCodec.selection = i; break; }
         }
 
-        // ── Resolution ─────────────────────────────────────────────────────────
-        var resGrp = dlg.add("group");
-        resGrp.orientation   = "row";
-        resGrp.alignChildren = ["left", "center"];
-        var lbRes = resGrp.add("statictext", undefined, "Resolution");
-        lbRes.size = [LABEL_W, 20];
-        var dlgDdRes = resGrp.add("dropdownlist", undefined, ["Full", "Half"]);
-        dlgDdRes.alignment = ["fill", "center"];
+        var resPnl = videoGrp.add("panel", undefined, "Resolution");
+        resPnl.orientation            = "column";
+        resPnl.alignChildren          = ["fill", "top"];
+        resPnl.margins                = 10;
+        resPnl.spacing                = 6;
+        resPnl.preferredSize.width    = DD_W;
+        var dlgDdRes = resPnl.add("dropdownlist", undefined, ["Full", "Half"]);
+        dlgDdRes.preferredSize.width  = DD_W;
         dlgDdRes.selection = initEncodeHalf ? 1 : 0;
         dlgDdRes.helpTip   = "Full - match source. \nHalf - shrink resolution 50%";
 
         // ── Destination ────────────────────────────────────────────────────────
-        var destGrp = dlg.add("group");
-        destGrp.orientation   = "row";
-        destGrp.alignChildren = ["left", "center"];
-        var lbDest = destGrp.add("statictext", undefined, "Destination");
-        lbDest.size = [LABEL_W, 20];
+        var destPnl = dlg.add("panel", undefined, "Destination");
+        destPnl.orientation          = "row";
+        destPnl.alignChildren        = ["left", "center"];
+        destPnl.margins              = 10;
+        destPnl.spacing              = 6;
+        destPnl.preferredSize.width  = COL_W;
 
-        function dlgEncodeDestLabel() {
-            if (!initEncodeOutputPath || trim(initEncodeOutputPath) == "") return "Default";
-            return truncatePath(initEncodeOutputPath, 32);
-        }
+        var dlgEtDest = destPnl.add("edittext", undefined, initEncodeOutputPath || "");
+        dlgEtDest.preferredSize.width = ET_W;
+        dlgEtDest.helpTip   = "Output folder for encoded files. Leave empty to place next to source.";
+        dlgEtDest.onChange = function() {
+            initEncodeOutputPath = trim(dlgEtDest.text);
+        };
 
-        var dlgBtnDest = destGrp.add("button", undefined, dlgEncodeDestLabel());
-        dlgBtnDest.alignment = ["fill", "center"];
-        dlgBtnDest.helpTip   = "Choose a folder for encoded files. \nDefault places next to source.";
+        var dlgBtnDestBrowse = destPnl.add("button", undefined, "\u2026");
+        dlgBtnDestBrowse.preferredSize = [30, 20];
+        dlgBtnDestBrowse.helpTip = "Browse for output folder.";
 
-        var dlgBtnDestReset = destGrp.add("button", undefined, "\u00d7");
-        dlgBtnDestReset.size    = [11, 22];
-        dlgBtnDestReset.helpTip = "Reset to default (output placed next to source).";
-        dlgBtnDestReset.enabled = (initEncodeOutputPath != "");
-
-        dlgBtnDest.onClick = function() {
+        dlgBtnDestBrowse.onClick = function() {
             // Seed picker at current custom path, or first queued item's output folder
-            var seedPath = initEncodeOutputPath;
+            var seedPath = trim(dlgEtDest.text);
             if (!seedPath) {
                 var rq = app.project ? app.project.renderQueue : null;
                 if (rq) {
@@ -763,42 +844,72 @@
             var folder = Folder.selectDialog("Select output folder for encoded files",
                              seedPath ? new Folder(seedPath) : undefined);
             if (folder) {
-                initEncodeOutputPath    = folder.fsName;
-                dlgBtnDest.text         = dlgEncodeDestLabel();
-                dlgBtnDestReset.enabled = true;
-                destGrp.layout.layout(true);
+                initEncodeOutputPath = folder.fsName;
+                dlgEtDest.text       = initEncodeOutputPath;
             }
         };
 
-        dlgBtnDestReset.onClick = function() {
-            initEncodeOutputPath    = "";
-            dlgBtnDest.text         = dlgEncodeDestLabel();
-            dlgBtnDestReset.enabled = false;
-            destGrp.layout.layout(true);
-        };
+        // ── Checkboxes ────────────────────────────────────────────────────────
+        var cbGrp = dlg.add("group");
+        cbGrp.orientation          = "column";
+        cbGrp.alignChildren        = ["left", "center"];
+        cbGrp.spacing              = 6;
+        cbGrp.preferredSize.width  = COL_W;
 
-        // ── Only encode image sequences ────────────────────────────────────────
-        var dlgCbSeqOnly = dlg.add("checkbox", undefined, "Only encode image sequences");
+        // ── Audio ─────────────────────────────────────────────────────────────
+        var dlgCbAudio = cbGrp.add("checkbox", undefined, "Include audio from comps");
+        dlgCbAudio.value   = initEncodeAudio;
+        dlgCbAudio.helpTip = "Auto-detect audio layers in each comp and mux into the encoded output.\n"
+                           + "Uses the topmost enabled audio layer. Precomped audio is ignored.";
+
+        var dlgCbSeqOnly = cbGrp.add("checkbox", undefined, "Only encode image sequences");
         dlgCbSeqOnly.value   = initEncodeSeqOnly;
         dlgCbSeqOnly.helpTip = "If checked, only image sequence outputs are encoded.\n"
                              + "Movie outputs (.mov, .mp4) are skipped.";
 
+        // ── Separate batch ─────────────────────────────────────────────────────
+        var dlgCbSepBatch = cbGrp.add("checkbox", undefined, "Submit as separate batch");
+        dlgCbSepBatch.value   = initEncodeSeparateBatch;
+        dlgCbSepBatch.helpTip = "If checked, encode jobs are grouped into their own batch.\n"
+                              + "By default they are grouped with their render job.";
+
         // ── Divider ────────────────────────────────────────────────────────────
         var divider = dlg.add("panel");
-        divider.alignment = ["fill", "top"];
+        divider.preferredSize.width = COL_W;
 
-        // ── Save / Cancel ──────────────────────────────────────────────────────
+        // ── Reset / Cancel / Save ──────────────────────────────────────────────
         var btnRow = dlg.add("group");
-        btnRow.orientation   = "row";
-        btnRow.alignment     = ["fill", "bottom"];
-        btnRow.alignChildren = ["right", "center"];
+        btnRow.orientation          = "row";
+        btnRow.alignChildren        = ["right", "center"];
+        btnRow.spacing              = 10;
+        btnRow.preferredSize.width  = COL_W;
+
+        var dlgBtnReset = btnRow.add("button", undefined, "Reset");
+        dlgBtnReset.preferredSize.width = BTN_W;
+        dlgBtnReset.alignment           = ["left", "center"];
+        dlgBtnReset.helpTip = "Clear destination path and restore defaults.";
+
         var dlgBtnCancel = btnRow.add("button", undefined, "Cancel", { name: "cancel" });
+        dlgBtnCancel.preferredSize.width = BTN_W;
         var dlgBtnSave   = btnRow.add("button", undefined, "Save",   { name: "ok"     });
+        dlgBtnSave.preferredSize.width   = BTN_W;
+
+        dlgBtnReset.onClick = function() {
+            initEncodeOutputPath    = "";
+            dlgEtDest.text          = "";
+            dlgDdCodec.selection    = 0;
+            dlgDdRes.selection      = 0;
+            dlgCbAudio.value        = true;
+            dlgCbSeqOnly.value      = true;
+            dlgCbSepBatch.value     = false;
+        };
 
         dlgBtnSave.onClick = function() {
             if (dlgDdCodec.selection) initEncodePreset = dlgDdCodec.selection.text;
-            initEncodeHalf    = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
-            initEncodeSeqOnly = dlgCbSeqOnly.value;
+            initEncodeHalf          = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
+            initEncodeAudio         = dlgCbAudio.value;
+            initEncodeSeqOnly       = dlgCbSeqOnly.value;
+            initEncodeSeparateBatch = dlgCbSepBatch.value;
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -807,7 +918,7 @@
         // ── Position near anchor ───────────────────────────────────────────────
         if (anchorBounds) {
             dlg.layout.layout(true);
-            var dw = dlg.preferredSize.width  || dlg.size.width  || 255;
+            var dw = dlg.size.width  || 400;
             var dh = dlg.preferredSize.height || dlg.size.height || 240;
             var sx = 0, sy = 0, sw = 1920, sh = 1080;
             if ($.screens) {
@@ -834,14 +945,6 @@
         return dlg.show();
     }
 
-    btnEncSettings.onClick = function() {
-        if (openEncodeSettingsDialog(this.screenBounds) == 1) {
-            cbEncEnabled.value     = initEncodeEnabled;
-            btnEncSettings.enabled = initEncodeEnabled;
-            this.text = encodeSettingsSummary();
-            this.parent.layout.layout(true);
-        }
-    };
 
 
     // ── Submit button ─────────────────────────────────────────────────────────
@@ -893,12 +996,12 @@
     settingsTab.orientation   = "column";
     settingsTab.alignChildren = ["fill", "top"];
     settingsTab.spacing       = 6;
-    settingsTab.margins       = [8, 10, 8, 8];
+    settingsTab.margins       = [10, 10, 8, 10];
 
 
     // ── Worker Settings ──────────────────────────────────────────────────────
 
-    var detP = settingsTab.add("panel", undefined, "Workers");
+    var detP = settingsTab.add("panel", undefined, "");
     detP.orientation   = "column";
     detP.alignChildren = ["fill", "top"];
     detP.margins       = [10, 10, 10, 10];
@@ -910,10 +1013,12 @@
     var machRow = makeRow(detP);
     addLabel(machRow, "Machine list");
     var etMachList = machRow.add("edittext", undefined, initMachineList);
-    etMachList.alignment = ["fill", "center"];
+    etMachList.alignment           = ["fill", "center"];
+    etMachList.preferredSize.height = 30;
     etMachList.helpTip   = "Enable or disable specific workers.";
     var btMachBrowse = machRow.add("button", undefined, "\u2026");
-    btMachBrowse.size    = [28, 20];
+    btMachBrowse.size      = [40, 30];
+    btMachBrowse.alignment = ["right", "center"];
     btMachBrowse.helpTip = "Browse Deadline machine list.";
     btMachBrowse.onClick = function() {
         if (!validateDeadlineExe()) return;
@@ -928,8 +1033,8 @@
     var limitRow = makeRow(detP);
     addLabel(limitRow, "Machine limit");
     var etWorkerLimit = limitRow.add("edittext", undefined, initWorkerLimit == 0 ? "" : initWorkerLimit + "");
-    etWorkerLimit.size    = [40, 20];
-    etWorkerLimit.helpTip = "Maximum number of workers per job. Leave empty to use all available AE machines.";
+    etWorkerLimit.size    = [40, 30];
+    etWorkerLimit.helpTip = "Maximum number of workers per job. \nLeave empty to use all available AE machines.";
     etWorkerLimit.onChange = function() {
         var v = parseInt(this.text);
         if (isNaN(v) || v <= 0) {
@@ -956,12 +1061,12 @@
     var errP = settingsTab.add("panel", undefined, "Errors");
     errP.orientation   = "row";
     errP.alignChildren = ["left", "center"];
-    errP.margins       = [10, 16, 10, 8];
+    errP.margins       = [10, 10, 10, 10];
     errP.spacing       = 14;
 
     var cbMissing = errP.add("checkbox", undefined, "Ignore missing footage");
     cbMissing.value   = initMissingFootage;
-    cbMissing.helpTip = "Allow aerender to continue if footage files are missing on the worker.";
+    cbMissing.helpTip = "Ignore aerender errors due to missing footage.";
     cbMissing.onClick = function() {
         initMissingFootage = cbMissing.value;
         setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
@@ -969,19 +1074,26 @@
 
     var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
     cbIgnoreFx.value   = initIgnoreMissingFx;
-    cbIgnoreFx.helpTip = "Ignore errors due to missing effect references on the worker.";
+    cbIgnoreFx.helpTip = "Ignore aerender errors due to missing effects.";
     cbIgnoreFx.onClick = function() {
         initIgnoreMissingFx = cbIgnoreFx.value;
         setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
     };
 
 
-    // ── Version (bottom-right) ────────────────────────────────────────────────
-    var stVersion = settingsTab.add("statictext", undefined, SCRIPT_VERSION);
-    stVersion.alignment = ["right", "bottom"];
-    stVersion.justify   = "right";
-    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(
-        stVersion.graphics.PenType.SOLID_COLOR, [0.35, 0.35, 0.35], 1);
+    // ── Help button (bottom-right) ────────────────────────────────────────────
+    var btnHelp = settingsTab.add("button", undefined, "?");
+    btnHelp.alignment = ["right", "bottom"];
+    btnHelp.size      = [30, 30];
+    btnHelp.helpTip   = "Open documentation.";
+    btnHelp.onClick   = function() {
+        var url = "https://docs.google.com/document/d/1YQ2PFCuJUJZ_0tlyDxI3X_0eBztHckcdgc4JBGDrlQ4/edit?usp=sharing";
+        if (system.osName == "MacOS") {
+            system.callSystem("open \"" + url + "\"");
+        } else {
+            system.callSystem("cmd /c start \"\" \"" + url + "\"");
+        }
+    };
 
 
     // ── Set default tab ───────────────────────────────────────────────────────
@@ -1000,7 +1112,8 @@
         var tf        = getTempFolder();
 
         var encJobName = outputBaseName(d.outputPath) + " - " + preset.label
-                       + (initEncodeHalf ? " Half" : "");
+                       + (initEncodeHalf ? " Half" : "")
+                       + (d.audioPath != "" ? " + Audio" : "");
 
         // ── JobInfo ───────────────────────────────────────────────────────────
         var si = File(tf + "ae_enc_submit_" + d.rqIndex + ".job");
@@ -1019,6 +1132,15 @@
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
         si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+        // OutputDirectory0/OutputFilename0 tell Deadline where the output lives so
+        // Right-click > Explore Output (Ctrl+O) works in the Monitor for FFmpeg jobs.
+        // info.outputFile is a forward-slash full path — split at the last slash.
+        var outFwd       = info.outputFile;
+        var lastSlashEnc = outFwd.lastIndexOf("/");
+        var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
+        var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
+        si.writeln("OutputDirectory0=" + encOutDir);
+        si.writeln("OutputFilename0="  + encOutFile);
         si.close();
 
         // ── PluginInfo ────────────────────────────────────────────────────────
@@ -1032,8 +1154,26 @@
         pi.writeln("InputFile0="    + info.inputFile);
         pi.writeln("InputArgs0="    + info.inputArgs);
         pi.writeln("ReplacePadding0=false");
+        // Audio: if the comp has an enabled audio layer, pass it as a second input.
+        // ReplacePadding1=false is required — without it the plugin tries to parse
+        // a frame number from the audio filename. Audio codec args go in OutputArgs.
+        var hasAudio = (d.audioPath != "");
+        if (hasAudio) {
+            pi.writeln("InputFile1="     + d.audioPath.replace(/\\/g, "/"));
+            pi.writeln("ReplacePadding1=false");
+        }
+        // -t forces output duration to match the video exactly:
+        // audio longer than the comp is trimmed, audio shorter leaves silence.
+        var audioArgs = "";
+        if (hasAudio) {
+            var totalFrames = d.endFrame - d.startFrame + 1;
+            var duration = totalFrames / d.fps;
+            // Round to 3 decimal places to avoid floating-point noise
+            duration = Math.round(duration * 1000) / 1000;
+            audioArgs = " -c:a aac -b:a 320k -t " + duration;
+        }
         pi.writeln("OutputFile="    + info.outputFile);
-        pi.writeln("OutputArgs="    + info.outputArgs);
+        pi.writeln("OutputArgs="    + info.outputArgs + audioArgs);
         pi.close();
 
         callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
@@ -1236,7 +1376,7 @@
             var entry     = encodeMap[outPath];
             var allJobIds = entry.jobIds.join(",");
             try {
-                submitEncodeJob(allJobIds, entry.d, encodeBatch, pri);
+                submitEncodeJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
                 numEnc++;
             } catch (encErr) {
                 setStatus("Warning: encode job failed for " + entry.d.compName, "error");
@@ -1273,7 +1413,7 @@
     panel.onResizing = panel.onResize = function() { this.layout.resize(); };
 
     if (panel instanceof Window) {
-        panel.minimumSize = [520, panel.preferredSize.height];
+        panel.minimumSize = [500, panel.preferredSize.height];
         panel.center();
         panel.show();
     }
