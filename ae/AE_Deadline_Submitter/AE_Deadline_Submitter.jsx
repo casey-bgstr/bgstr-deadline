@@ -1,13 +1,12 @@
-﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
 //
-// Post-render encoding: optional ffmpeg job submitted as a Deadline dependent
-// job using the Deadline FFmpeg plugin (Plugin=FFmpeg). The plugin resolves the
-// ffmpeg binary from its own repo configuration — no hardcoded exe paths needed.
-// Applies to image sequence items only; movie items are skipped silently.
+// Post-render encoding: optional dependent job submitted per render item.
+//   FFmpeg presets (ProRes, H.264): Plugin=FFmpeg, targets "ae" pool.
+//   NotchLC preset: Plugin=CommandLine, targets "notch" pool (Windows + GPU).
 //
 // v0.8.0 — Compile Movie panel replaced with two-button layout: "Render Settings…" dialog
 //           and "Destination…" picker. Settings summary shown inline next to each button.
@@ -22,6 +21,10 @@
 //           Encode destination picker seeds at render output folder; × button resets to default.
 //           Deadline connection panel removed; connection is lazy (on first submit only).
 //           Auto-connect scheduleTask removed.
+// v1.0-notch — NotchLC Optimal encode preset added. Submits as Plugin=CommandLine
+//           dependent job to "notch" pool. Always passes -alpha. EXR sources get
+//           -colourspace rec709 -metacolorprofile rec709 to prevent darkening.
+//           Resolution and Audio controls disabled when NotchLC is selected.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -323,6 +326,10 @@
 
     // Pool is hardcoded
     var POOL = "ae";
+    var NOTCH_POOL = "notch";  // NotchLC encode jobs target the notch pool (Windows + GPU + Notch license)
+
+    // NotchLC exe — Windows-only, hardcoded install path
+    var NOTCHLC_EXE = "C:\\Program Files\\BitFoundry\\Notch\\NotchLCProcessor.exe";
 
     poolList = [POOL];
 
@@ -332,33 +339,45 @@
     var ENCODE_PRESETS = [
         {
             label:     "ProRes 422 Proxy",
+            engine:    "ffmpeg",
             ext:       "mov",
             codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_proxy"
         },
         {
             label:     "ProRes 422 HQ",
+            engine:    "ffmpeg",
             ext:       "mov",
             codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores422hq"
         },
         {
             label:     "ProRes 4444",
+            engine:    "ffmpeg",
             ext:       "mov",
             codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores4444"
         },
         {
             label:     "ProRes 4444 + Alpha",
+            engine:    "ffmpeg",
             ext:       "mov",
             codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             suffix:    "_prores4444a"
         },
         {
             label:     "H.264",
+            engine:    "ffmpeg",
             ext:       "mp4",
             codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart",
             suffix:    "_h264"
+        },
+        {
+            label:     "NotchLC Optimal",
+            engine:    "notchlc",
+            ext:       "mov",
+            quality:   700,
+            suffix:    "_notchlc"
         }
     ];
 
@@ -449,6 +468,110 @@
             outputFile: outputFile,
             outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs
         };
+    }
+
+
+    // ── NotchLC helpers ───────────────────────────────────────────────────────
+
+    // Converts bracket notation comp_[####].exr → comp_0001.exr using the
+    // actual start frame. NotchLC -is expects the literal first frame filename.
+    function buildFirstFramePath(cleanPath, startFrame) {
+        var bs = cleanPath.indexOf("[#");
+        if (bs < 0) return cleanPath;
+        var be = cleanPath.indexOf("#]", bs);
+        if (be < 0) return cleanPath;
+        var width  = be - bs; // padding width from bracket count
+        var numStr = String(startFrame);
+        while (numStr.length < width) numStr = "0" + numStr;
+        return cleanPath.substring(0, bs) + numStr + cleanPath.substring(be + 2);
+    }
+
+    // canonicalizeFps() returns rational strings like "30000/1001" for ffmpeg.
+    // NotchLC wants decimal float: -fps 29.97. This converts either form.
+    function fpsToDecimal(fpsStr) {
+        var slashIdx = fpsStr.indexOf("/");
+        if (slashIdx >= 0) {
+            var num = parseFloat(fpsStr.substring(0, slashIdx));
+            var den = parseFloat(fpsStr.substring(slashIdx + 1));
+            if (den > 0) return (Math.round((num / den) * 1000) / 1000) + "";
+        }
+        return fpsStr;
+    }
+
+    // Builds the NotchLC output path using the same logic as buildFfmpegPluginInfo:
+    // strip bracket block, swap extension, apply custom output dir if set.
+    function buildNotchLCOutputPath(d, preset, outputDir) {
+        var cleanPath = stripTrailingFrameNumber(d.outputPath);
+        var cleanFwd  = cleanPath.replace(/\\/g, "/");
+
+        var lastSlash  = cleanFwd.lastIndexOf("/");
+        var fname      = lastSlash >= 0 ? cleanFwd.substring(lastSlash + 1) : cleanFwd;
+
+        // For sequences: strip bracket block to get base name
+        // For movies: strip extension to get base name
+        var baseName;
+        var bracketIdx = fname.indexOf("_[#");
+        if (bracketIdx < 0) bracketIdx = fname.indexOf(".[#");
+        if (bracketIdx >= 0) {
+            baseName = fname.substring(0, bracketIdx);
+        } else {
+            var dotIdx = fname.lastIndexOf(".");
+            baseName = dotIdx > 0 ? fname.substring(0, dotIdx) : fname;
+        }
+
+        var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
+        var defaultDir = (function() {
+            var up = seqFolder.lastIndexOf("/");
+            return up >= 0 ? seqFolder.substring(0, up) : seqFolder;
+        }());
+        var outDirFwd = (outputDir != "" ? outputDir : defaultDir).replace(/\\/g, "/");
+        if (outDirFwd.charAt(outDirFwd.length - 1) == "/")
+            outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
+
+        return outDirFwd + "/" + baseName + preset.suffix + "." + preset.ext;
+    }
+
+    // Builds the NotchLCProcessor.exe arguments string.
+    // Sequences: -fps N [-colourspace rec709 -metacolorprofile rec709] -quality Q -alpha -is "first.exr" S E "out.mov"
+    // Movies:    -fps N [-colourspace rec709 -metacolorprofile rec709] -quality Q -alpha "in.mov" "out.mov"
+    function buildNotchLCArgs(d, preset, outputDir) {
+        var cleanPath = stripTrailingFrameNumber(d.outputPath);
+        var cleanFwd  = cleanPath.replace(/\\/g, "/");
+        var fps       = fpsToDecimal(canonicalizeFps(d.fps));
+        var outFile   = buildNotchLCOutputPath(d, preset, outputDir);
+
+        // Always include alpha — harmless on opaque sources (produces opaque alpha
+        // plane), and automatically captures RGBA renders without detection logic.
+        //
+        // EXR colour: AE exports EXRs as display-referred (Rec.709 gamma). Without
+        // colour flags, NotchLC's EXR decoder assumes linear and darkens the output.
+        // -colourspace rec709 sets input interpretation; -metacolorprofile rec709
+        // tags the output container. Together they produce correct Rec.709 results.
+        // Only applied for EXR sources — other formats (PNG, TIFF, MOV) are already
+        // gamma-encoded and decode correctly without intervention.
+        var srcExt    = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
+        var colorArgs = (srcExt == "exr") ? " -colourspace rec709 -metacolorprofile rec709" : "";
+
+        var args = "";
+        if (!d.isMovie) {
+            // Image sequence: -is with first frame path and frame range
+            var firstFrame = buildFirstFramePath(cleanFwd, d.startFrame);
+            args = "-fps " + fps
+                 + colorArgs
+                 + " -quality " + preset.quality
+                 + " -alpha"
+                 + " -is \"" + firstFrame + "\" " + d.startFrame + " " + d.endFrame
+                 + " \"" + outFile + "\"";
+        } else {
+            // Movie file: positional input
+            args = "-fps " + fps
+                 + colorArgs
+                 + " -quality " + preset.quality
+                 + " -alpha"
+                 + " \"" + cleanFwd + "\""
+                 + " \"" + outFile + "\"";
+        }
+        return { args: args, outputFile: outFile };
     }
 
 
@@ -703,6 +826,10 @@
     encP.helpTip       = "Encode rendered output to movie files upon completion.";
 
     function encodeSettingsSummary() {
+        var preset = getPresetByLabel(initEncodePreset);
+        if (preset.engine == "notchlc") {
+            return initEncodePreset;
+        }
         var res = initEncodeHalf ? "Half" : "Full";
         var aud = initEncodeAudio ? "Audio On" : "Audio Off";
         return initEncodePreset + " \u00b7 " + res + " \u00b7 " + aud;
@@ -872,6 +999,18 @@
         dlgCbSepBatch.value   = initEncodeSeparateBatch;
         dlgCbSepBatch.helpTip = "If checked, encode jobs are grouped into their own batch.\n"
                               + "By default they are grouped with their render job.";
+
+        // ── NotchLC gating: disable inapplicable controls ────────────────────
+        // NotchLC does not support half-res scaling or audio muxing.
+        function updateNotchLCGating() {
+            var sel    = dlgDdCodec.selection ? dlgDdCodec.selection.text : "";
+            var preset = getPresetByLabel(sel);
+            var isNotch = (preset.engine == "notchlc");
+            dlgDdRes.enabled   = !isNotch;
+            dlgCbAudio.enabled = !isNotch;
+        }
+        dlgDdCodec.onChange = updateNotchLCGating;
+        updateNotchLCGating(); // set initial state
 
         // ── Divider ────────────────────────────────────────────────────────────
         var divider = dlg.add("panel");
@@ -1181,6 +1320,60 @@
 
 
     // ══════════════════════════════════════════════════════════════════════════
+    // ██  SUBMIT NOTCHLC JOB
+    // ══════════════════════════════════════════════════════════════════════════
+
+    function submitNotchLCJob(jobIds, d, batchName, pri) {
+        var preset    = getPresetByLabel(initEncodePreset);
+        var outputDir = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
+        var info      = buildNotchLCArgs(d, preset, outputDir);
+        var tf        = getTempFolder();
+
+        var encJobName = outputBaseName(d.outputPath) + " - " + preset.label;
+
+        // ── JobInfo ───────────────────────────────────────────────────────────
+        var si = File(tf + "ae_notch_submit_" + d.rqIndex + ".job");
+        si.open("w");
+        si.writeln("Plugin=CommandLine");
+        si.writeln("Name="            + encJobName);
+        si.writeln("BatchName="       + batchName);
+        si.writeln("Comment="         + initComment);
+        si.writeln("Group=none");
+        si.writeln("Pool="            + NOTCH_POOL);
+        si.writeln("Priority="        + pri);
+        si.writeln("Frames=0");
+        si.writeln("ChunkSize=1");
+        si.writeln("MachineLimit=1");
+        si.writeln("ConcurrentTasks=1");
+        si.writeln("JobDependencies=" + jobIds);
+        si.writeln("OnJobComplete="   + initOnJobComplete);
+        si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+        // OutputDirectory0/OutputFilename0 for Explore Output in Deadline Monitor
+        var outFwd       = info.outputFile.replace(/\\/g, "/");
+        var lastSlashEnc = outFwd.lastIndexOf("/");
+        var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
+        var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
+        si.writeln("OutputDirectory0=" + encOutDir);
+        si.writeln("OutputFilename0="  + encOutFile);
+        si.close();
+
+        // ── PluginInfo ────────────────────────────────────────────────────────
+        // CommandLine plugin keys: Executable, Arguments, StartupDirectory,
+        // Shell, ShellExecute. No path mapping — Windows-only, literal paths.
+        var pi = File(tf + "ae_notch_plugin_" + d.rqIndex + ".job");
+        pi.open("w");
+        pi.writeln("Executable="       + NOTCHLC_EXE);
+        pi.writeln("Arguments="        + info.args);
+        pi.writeln("StartupDirectory=");
+        pi.writeln("Shell=default");
+        pi.writeln("ShellExecute=False");
+        pi.close();
+
+        callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
+    }
+
+
+    // ══════════════════════════════════════════════════════════════════════════
     // ██  SUBMIT LOGIC
     // ══════════════════════════════════════════════════════════════════════════
 
@@ -1372,11 +1565,16 @@
         }
 
         // ── Submit one encode job per unique output sequence ───────────────
+        var encPreset = getPresetByLabel(initEncodePreset);
         for (var outPath in encodeMap) {
             var entry     = encodeMap[outPath];
             var allJobIds = entry.jobIds.join(",");
             try {
-                submitEncodeJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
+                if (encPreset.engine == "notchlc") {
+                    submitNotchLCJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
+                } else {
+                    submitEncodeJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
+                }
                 numEnc++;
             } catch (encErr) {
                 setStatus("Warning: encode job failed for " + entry.d.compName, "error");
