@@ -4,9 +4,10 @@
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
 // plugin on workers — no custom plugin required.
 //
-// Post-render encoding: optional dependent job submitted per render item.
-//   FFmpeg presets (ProRes, H.264): Plugin=FFmpeg, targets "ae" pool.
-//   NotchLC preset: Plugin=CommandLine, targets "notch" pool (Windows + GPU).
+// Post-render encoding: optional ffmpeg job submitted as a Deadline dependent
+// job using the Deadline FFmpeg plugin (Plugin=FFmpeg). The plugin resolves the
+// ffmpeg binary from its own repo configuration — no hardcoded exe paths needed.
+// Applies to image sequence items only; movie items are skipped silently.
 //
 // v0.8.0 — Compile Movie panel replaced with two-button layout: "Render Settings…" dialog
 //           and "Destination…" picker. Settings summary shown inline next to each button.
@@ -21,17 +22,13 @@
 //           Encode destination picker seeds at render output folder; × button resets to default.
 //           Deadline connection panel removed; connection is lazy (on first submit only).
 //           Auto-connect scheduleTask removed.
-// v1.0-notch — NotchLC Optimal encode preset added. Submits as Plugin=CommandLine
-//           dependent job to "notch" pool. Always passes -alpha. EXR sources get
-//           -colourspace rec709 -metacolorprofile rec709 to prevent darkening.
-//           Resolution and Audio controls disabled when NotchLC is selected.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v1.0";
+    var SCRIPT_VERSION = "v1.1";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -292,13 +289,18 @@
     }
 
     function saveEncodeSettings() {
-        setIniSetting("EncodeEnabled",       toBooleanString(initEncodeEnabled));
-        setIniSetting("EncodePreset",        initEncodePreset);
-        setIniSetting("EncodeHalf",          toBooleanString(initEncodeHalf));
-        setIniSetting("EncodeOutputPath",    initEncodeOutputPath);
-        setIniSetting("EncodeSeqOnly",       toBooleanString(initEncodeSeqOnly));
-        setIniSetting("EncodeSeparateBatch", toBooleanString(initEncodeSeparateBatch));
-        setIniSetting("EncodeAudio",          toBooleanString(initEncodeAudio));
+        setIniSetting("EncodeSlotCount", encodeSlots.length + "");
+        for (var s = 0; s < encodeSlots.length; s++) {
+            var sl = encodeSlots[s];
+            var p  = "Encode_" + s + "_";
+            setIniSetting(p + "Enabled",       toBooleanString(sl.enabled));
+            setIniSetting(p + "Preset",        sl.preset);
+            setIniSetting(p + "Half",          toBooleanString(sl.half));
+            setIniSetting(p + "OutputPath",    sl.outputPath);
+            setIniSetting(p + "SeqOnly",       toBooleanString(sl.seqOnly));
+            setIniSetting(p + "AppendSuffix",  toBooleanString(sl.appendSuffix));
+            setIniSetting(p + "Audio",         toBooleanString(sl.audio));
+        }
     }
 
 
@@ -316,20 +318,75 @@
     var initOnJobComplete   = "Nothing";
     var initSeqMode         = "Multi Machine";
 
-    var initEncodeEnabled        = parseBool(getIniSetting("EncodeEnabled",        "false"));
-    var initEncodePreset         = getIniSetting("EncodePreset",         "ProRes 422 HQ");
-    var initEncodeHalf           = parseBool(getIniSetting("EncodeHalf",           "false"));
-    var initEncodeOutputPath     = getIniSetting("EncodeOutputPath",     "");
-    var initEncodeSeqOnly        = parseBool(getIniSetting("EncodeSeqOnly",        "true"));
-    var initEncodeSeparateBatch  = parseBool(getIniSetting("EncodeSeparateBatch",  "false"));
-    var initEncodeAudio          = parseBool(getIniSetting("EncodeAudio",          "true"));
+    // ── Encode slots ──────────────────────────────────────────────────────────
+    // Each slot is an independent encode config. Replaces the old flat initEncode* scalars.
+
+    var MAX_ENCODE_SLOTS = 4;
+
+    function makeDefaultSlot() {
+        return {
+            enabled:       false,
+            preset:        "ProRes422HQ",
+            half:          false,
+            outputPath:    "",
+            seqOnly:       true,
+            appendSuffix:  false,
+            audio:         true
+        };
+    }
+
+    function cloneSlot(src) {
+        return {
+            enabled:       src.enabled,
+            preset:        src.preset,
+            half:          src.half,
+            outputPath:    src.outputPath,
+            seqOnly:       src.seqOnly,
+            appendSuffix:  src.appendSuffix,
+            audio:         src.audio
+        };
+    }
+
+    function loadEncodeSlots() {
+        var count = parseInt(getIniSetting("EncodeSlotCount", "0"));
+        if (count > 0) {
+            // New indexed-key format
+            var slots = [];
+            for (var s = 0; s < count && s < MAX_ENCODE_SLOTS; s++) {
+                var p = "Encode_" + s + "_";
+                slots.push({
+                    enabled:       parseBool(getIniSetting(p + "Enabled",       "false")),
+                    preset:        getIniSetting(p + "Preset",                  "ProRes422HQ"),
+                    half:          parseBool(getIniSetting(p + "Half",          "false")),
+                    outputPath:    getIniSetting(p + "OutputPath",              ""),
+                    seqOnly:       parseBool(getIniSetting(p + "SeqOnly",       "true")),
+                    appendSuffix:  parseBool(getIniSetting(p + "AppendSuffix",  "false")),
+                    audio:         parseBool(getIniSetting(p + "Audio",         "true"))
+                });
+            }
+            return slots;
+        }
+        // Backward compat: migrate old flat keys into slot 0
+        var legacy = getIniSetting("EncodeEnabled", "");
+        if (legacy != "") {
+            return [{
+                enabled:       parseBool(getIniSetting("EncodeEnabled",       "false")),
+                preset:        getIniSetting("EncodePreset",                  "ProRes422HQ"),
+                half:          parseBool(getIniSetting("EncodeHalf",          "false")),
+                outputPath:    getIniSetting("EncodeOutputPath",              ""),
+                seqOnly:       parseBool(getIniSetting("EncodeSeqOnly",       "true")),
+                appendSuffix:  false,
+                audio:         parseBool(getIniSetting("EncodeAudio",         "true"))
+            }];
+        }
+        // Fresh install: one default slot
+        return [makeDefaultSlot()];
+    }
+
+    var encodeSlots = loadEncodeSlots();
 
     // Pool is hardcoded
     var POOL = "ae";
-    var NOTCH_POOL = "notch";  // NotchLC encode jobs target the notch pool (Windows + GPU + Notch license)
-
-    // NotchLC exe — Windows-only, hardcoded install path
-    var NOTCHLC_EXE = "C:\\Program Files\\BitFoundry\\Notch\\NotchLCProcessor.exe";
 
     poolList = [POOL];
 
@@ -338,46 +395,34 @@
 
     var ENCODE_PRESETS = [
         {
-            label:     "ProRes 422 Proxy",
-            engine:    "ffmpeg",
-            ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
-            suffix:    "_proxy"
-        },
-        {
-            label:     "ProRes 422 HQ",
-            engine:    "ffmpeg",
-            ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
-            suffix:    "_prores422hq"
-        },
-        {
-            label:     "ProRes 4444",
-            engine:    "ffmpeg",
-            ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
-            suffix:    "_prores4444"
-        },
-        {
-            label:     "ProRes 4444 + Alpha",
-            engine:    "ffmpeg",
-            ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
-            suffix:    "_prores4444a"
-        },
-        {
-            label:     "H.264",
-            engine:    "ffmpeg",
+            label:     "H264",
             ext:       "mp4",
             codecArgs: "-c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart",
-            suffix:    "_h264"
+            suffix:    "_H264"
         },
         {
-            label:     "NotchLC Optimal",
-            engine:    "notchlc",
+            label:     "ProRes422HQ",
             ext:       "mov",
-            quality:   700,
-            suffix:    "_notchlc"
+            codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            suffix:    "_ProRes422HQ"
+        },
+        {
+            label:     "ProRes422 Proxy",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            suffix:    "_ProRes422Proxy"
+        },
+        {
+            label:     "ProRes4444",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            suffix:    "_ProRes4444"
+        },
+        {
+            label:     "ProRes4444 Alpha",
+            ext:       "mov",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            suffix:    "_ProRes4444Alpha"
         }
     ];
 
@@ -422,7 +467,7 @@
         return (Math.round(f * 1000) / 1000) + "";
     }
 
-    function buildFfmpegPluginInfo(d, preset, halfRes, outputDir) {
+    function buildFfmpegPluginInfo(d, preset, halfRes, outputDir, codecSuffix) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
 
@@ -435,6 +480,9 @@
         var bracketIdx = fname.indexOf("_[#");
         if (bracketIdx < 0) bracketIdx = fname.indexOf(".[#");
         var baseName   = bracketIdx >= 0 ? fname.substring(0, bracketIdx) : fname;
+
+        // Append codec suffix to prevent overwrites between encode slots
+        if (codecSuffix) baseName += preset.suffix;
 
         var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
         var defaultDir = (function() {
@@ -468,110 +516,6 @@
             outputFile: outputFile,
             outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs
         };
-    }
-
-
-    // ── NotchLC helpers ───────────────────────────────────────────────────────
-
-    // Converts bracket notation comp_[####].exr → comp_0001.exr using the
-    // actual start frame. NotchLC -is expects the literal first frame filename.
-    function buildFirstFramePath(cleanPath, startFrame) {
-        var bs = cleanPath.indexOf("[#");
-        if (bs < 0) return cleanPath;
-        var be = cleanPath.indexOf("#]", bs);
-        if (be < 0) return cleanPath;
-        var width  = be - bs; // padding width from bracket count
-        var numStr = String(startFrame);
-        while (numStr.length < width) numStr = "0" + numStr;
-        return cleanPath.substring(0, bs) + numStr + cleanPath.substring(be + 2);
-    }
-
-    // canonicalizeFps() returns rational strings like "30000/1001" for ffmpeg.
-    // NotchLC wants decimal float: -fps 29.97. This converts either form.
-    function fpsToDecimal(fpsStr) {
-        var slashIdx = fpsStr.indexOf("/");
-        if (slashIdx >= 0) {
-            var num = parseFloat(fpsStr.substring(0, slashIdx));
-            var den = parseFloat(fpsStr.substring(slashIdx + 1));
-            if (den > 0) return (Math.round((num / den) * 1000) / 1000) + "";
-        }
-        return fpsStr;
-    }
-
-    // Builds the NotchLC output path using the same logic as buildFfmpegPluginInfo:
-    // strip bracket block, swap extension, apply custom output dir if set.
-    function buildNotchLCOutputPath(d, preset, outputDir) {
-        var cleanPath = stripTrailingFrameNumber(d.outputPath);
-        var cleanFwd  = cleanPath.replace(/\\/g, "/");
-
-        var lastSlash  = cleanFwd.lastIndexOf("/");
-        var fname      = lastSlash >= 0 ? cleanFwd.substring(lastSlash + 1) : cleanFwd;
-
-        // For sequences: strip bracket block to get base name
-        // For movies: strip extension to get base name
-        var baseName;
-        var bracketIdx = fname.indexOf("_[#");
-        if (bracketIdx < 0) bracketIdx = fname.indexOf(".[#");
-        if (bracketIdx >= 0) {
-            baseName = fname.substring(0, bracketIdx);
-        } else {
-            var dotIdx = fname.lastIndexOf(".");
-            baseName = dotIdx > 0 ? fname.substring(0, dotIdx) : fname;
-        }
-
-        var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
-        var defaultDir = (function() {
-            var up = seqFolder.lastIndexOf("/");
-            return up >= 0 ? seqFolder.substring(0, up) : seqFolder;
-        }());
-        var outDirFwd = (outputDir != "" ? outputDir : defaultDir).replace(/\\/g, "/");
-        if (outDirFwd.charAt(outDirFwd.length - 1) == "/")
-            outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
-
-        return outDirFwd + "/" + baseName + preset.suffix + "." + preset.ext;
-    }
-
-    // Builds the NotchLCProcessor.exe arguments string.
-    // Sequences: -fps N [-colourspace rec709 -metacolorprofile rec709] -quality Q -alpha -is "first.exr" S E "out.mov"
-    // Movies:    -fps N [-colourspace rec709 -metacolorprofile rec709] -quality Q -alpha "in.mov" "out.mov"
-    function buildNotchLCArgs(d, preset, outputDir) {
-        var cleanPath = stripTrailingFrameNumber(d.outputPath);
-        var cleanFwd  = cleanPath.replace(/\\/g, "/");
-        var fps       = fpsToDecimal(canonicalizeFps(d.fps));
-        var outFile   = buildNotchLCOutputPath(d, preset, outputDir);
-
-        // Always include alpha — harmless on opaque sources (produces opaque alpha
-        // plane), and automatically captures RGBA renders without detection logic.
-        //
-        // EXR colour: AE exports EXRs as display-referred (Rec.709 gamma). Without
-        // colour flags, NotchLC's EXR decoder assumes linear and darkens the output.
-        // -colourspace rec709 sets input interpretation; -metacolorprofile rec709
-        // tags the output container. Together they produce correct Rec.709 results.
-        // Only applied for EXR sources — other formats (PNG, TIFF, MOV) are already
-        // gamma-encoded and decode correctly without intervention.
-        var srcExt    = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
-        var colorArgs = (srcExt == "exr") ? " -colourspace rec709 -metacolorprofile rec709" : "";
-
-        var args = "";
-        if (!d.isMovie) {
-            // Image sequence: -is with first frame path and frame range
-            var firstFrame = buildFirstFramePath(cleanFwd, d.startFrame);
-            args = "-fps " + fps
-                 + colorArgs
-                 + " -quality " + preset.quality
-                 + " -alpha"
-                 + " -is \"" + firstFrame + "\" " + d.startFrame + " " + d.endFrame
-                 + " \"" + outFile + "\"";
-        } else {
-            // Movie file: positional input
-            args = "-fps " + fps
-                 + colorArgs
-                 + " -quality " + preset.quality
-                 + " -alpha"
-                 + " \"" + cleanFwd + "\""
-                 + " \"" + outFile + "\"";
-        }
-        return { args: args, outputFile: outFile };
     }
 
 
@@ -658,9 +602,9 @@
 
     // Returns the filesystem path of the first enabled audio layer's source
     // file in the given comp. Only checks top-level layers (not precomps).
-    // Returns "" if no audio layer is found or audio detection is off.
-    function findCompAudioSource(comp) {
-        if (!initEncodeAudio) return "";
+    // Returns "" if no audio layer is found or audioEnabled is false.
+    function findCompAudioSource(comp, audioEnabled) {
+        if (!audioEnabled) return "";
         for (var i = 1; i <= comp.numLayers; i++) {
             var layer = comp.layer(i);
             if (!layer.hasAudio) continue;
@@ -711,7 +655,6 @@
 
             var outputPath     = rq.outputModule(1).file.fsName;
             var outputFilename = getOutputFilename(outputPath);
-            var encodeLabel    = (initEncodeEnabled && (!initEncodeSeqOnly || !isMovie)) ? "\u2713" : "\u2014";
 
             // Cap MMR task count to total frames — never more tasks than frames
             var totalFrames   = ef - sf + 1;
@@ -728,9 +671,7 @@
                 numOutputModules: rq.numOutputModules,
                 isMovie:          isMovie,
                 isMmr:            !isMovie && (initSeqMode == "Multi Machine"),
-                taskCount:        itemTaskCount,
-                encodeLabel:      encodeLabel,
-                audioPath:        findCompAudioSource(rq.comp)
+                taskCount:        itemTaskCount
             });
         }
         return items;
@@ -786,7 +727,7 @@
     submitTab.orientation   = "column";
     submitTab.alignChildren = ["fill", "top"];
     submitTab.spacing       = 6;
-    submitTab.margins       = [10, 10, 8, 10];
+    submitTab.margins       = [10, 10, 10, 10];
 
 
     // ── Job panel ─────────────────────────────────────────────────────────────
@@ -803,13 +744,12 @@
         ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "Untitled";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment          = ["fill", "center"];
-    jobNameEdit.preferredSize.height = 30;
     jobNameEdit.helpTip   = "Job name  - defaults to the project filename.";
 
     var priRow = makeRow(jobP);
     addLabel(priRow, "Priority");
     var etPri = priRow.add("edittext", undefined, initPriority + "");
-    etPri.size    = [40, 30];
+    etPri.size    = [40, 20];
     etPri.helpTip = "Job priority 0\u2013100 (0 = lowest).";
     etPri.onChange = function() {
         this.text = clampValue(parseInt(this.text), 0, maximumPriority) + "";
@@ -818,75 +758,166 @@
 
     // ── Post-Render panel ─────────────────────────────────────────────────────
 
-    var encP = submitTab.add("panel", undefined, "");
+    var encP = submitTab.add("panel", undefined, "Post-Render");
     encP.orientation   = "column";
+    encP.alignment     = ["fill", "top"];
     encP.alignChildren = ["fill", "top"];
-    encP.margins       = [10, 10, 10, 10];
+    encP.margins       = [10, 10, 10, 6];
     encP.spacing       = 5;
     encP.helpTip       = "Encode rendered output to movie files upon completion.";
-
-    function encodeSettingsSummary() {
-        var preset = getPresetByLabel(initEncodePreset);
-        if (preset.engine == "notchlc") {
-            return initEncodePreset;
-        }
-        var res = initEncodeHalf ? "Half" : "Full";
-        var aud = initEncodeAudio ? "Audio On" : "Audio Off";
-        return initEncodePreset + " \u00b7 " + res + " \u00b7 " + aud;
-    }
-
-    var encBtnRow = makeRow(encP);
-    addLabel(encBtnRow, "Post-Render");
-    var cbEncEnabled = encBtnRow.add("checkbox", undefined, "");
-    cbEncEnabled.value   = initEncodeEnabled;
-    cbEncEnabled.helpTip = "Enable post-render encoding.";
-    cbEncEnabled.size    = [20, 20];
-
-    var stEncLabel = encBtnRow.add("statictext", undefined, initEncodeEnabled ? encodeSettingsSummary() : "Off");
-    stEncLabel.alignment = ["fill", "center"];
-    stEncLabel.helpTip   = "Click to configure post-render settings.";
 
     // Blue tint to signal clickability; lighter on hover like AE render queue
     var ENC_BLUE       = [0.4, 0.6, 1.0];
     var ENC_BLUE_HOVER = [0.6, 0.78, 1.0];
     var ENC_GREY       = [0.6, 0.6, 0.6];
-    function setEncLabelColor(c) {
-        stEncLabel.graphics.foregroundColor = stEncLabel.graphics.newPen(
-            stEncLabel.graphics.PenType.SOLID_COLOR, c, 1
-        );
+
+    function slotSummary(sl) {
+        var res = sl.half ? "Half" : "Full";
+        var aud = sl.audio ? "Audio On" : "Audio Off";
+        return sl.preset + " \u00b7 " + res + " \u00b7 " + aud;
     }
-    function tintEncLabel() { setEncLabelColor(initEncodeEnabled ? ENC_BLUE : ENC_GREY); }
-    tintEncLabel();
 
-    stEncLabel.addEventListener("mouseover", function() {
-        if (initEncodeEnabled) setEncLabelColor(ENC_BLUE_HOVER);
-    });
-    stEncLabel.addEventListener("mouseout", function() {
-        tintEncLabel();
-    });
+    // ── Build pooled rows ────────────────────────────────────────────────────
+    // Pre-create MAX_ENCODE_SLOTS rows; hide unused ones via .visible = false.
+    // Each row: [checkbox] [summary text] [×] [+]
 
-    cbEncEnabled.onClick = function() {
-        initEncodeEnabled = cbEncEnabled.value;
-        stEncLabel.text   = initEncodeEnabled ? encodeSettingsSummary() : "Off";
-        tintEncLabel();
-        saveEncodeSettings();
-    };
+    var encRows = [];  // array of { grp, cb, label, btnRemove, btnAdd }
 
-    // Click the label text to open settings
-    stEncLabel.addEventListener("click", function() {
-        if (openEncodeSettingsDialog(stEncLabel.screenBounds) == 1) {
-            cbEncEnabled.value = initEncodeEnabled;
-            stEncLabel.text    = initEncodeEnabled ? encodeSettingsSummary() : "Off";
-            tintEncLabel();
-            encBtnRow.layout.layout(true);
+    for (var _r = 0; _r < MAX_ENCODE_SLOTS; _r++) {
+        (function(rowIdx) {
+            var g = encP.add("group");
+            g.orientation   = "row";
+            g.alignChildren = ["left", "center"];
+            g.alignment     = ["fill", "top"];
+            g.spacing       = 8;
+
+            var cb = g.add("checkbox", undefined, "");
+            cb.size    = [20, 20];
+            cb.helpTip = "Enable this encode pass.";
+
+            var stLabel = g.add("statictext", undefined, "Off");
+            stLabel.alignment = ["fill", "center"];
+            stLabel.helpTip   = "Click to configure this encode pass.";
+
+            var btnRemove = g.add("button", undefined, "\u00d7");
+            btnRemove.size      = [20, 20];
+            btnRemove.alignment = ["right", "center"];
+            btnRemove.helpTip   = "Remove this encode pass.";
+
+            var btnAdd = g.add("button", undefined, "+");
+            btnAdd.size      = [20, 20];
+            btnAdd.alignment = ["right", "center"];
+            btnAdd.helpTip   = "Add another encode pass.";
+
+            // Hide rows beyond current slot count at creation time.
+            // Both visible and maximumSize must be set — visible alone does not
+            // collapse the row's allocated height in ScriptUI's layout engine.
+            if (rowIdx >= encodeSlots.length) {
+                g.visible = false;
+                g.maximumSize = [9999, 0];
+            }
+
+            // ── Event wiring (uses closure over rowIdx) ──────────────────────
+
+            function setLabelColor(c) {
+                stLabel.graphics.foregroundColor = stLabel.graphics.newPen(
+                    stLabel.graphics.PenType.SOLID_COLOR, c, 1
+                );
+            }
+            function tintLabel() {
+                var sl = encodeSlots[rowIdx];
+                setLabelColor((sl && sl.enabled) ? ENC_BLUE : ENC_GREY);
+            }
+
+            stLabel.addEventListener("mouseover", function() {
+                var sl = encodeSlots[rowIdx];
+                if (sl && sl.enabled) setLabelColor(ENC_BLUE_HOVER);
+            });
+            stLabel.addEventListener("mouseout", function() {
+                tintLabel();
+            });
+
+            cb.onClick = function() {
+                if (rowIdx < encodeSlots.length) {
+                    encodeSlots[rowIdx].enabled = cb.value;
+                    stLabel.text = cb.value ? slotSummary(encodeSlots[rowIdx]) : "Off";
+                    tintLabel();
+                    saveEncodeSettings();
+                }
+            };
+
+            stLabel.addEventListener("click", function() {
+                if (rowIdx < encodeSlots.length) {
+                    if (openEncodeSettingsDialog(rowIdx, stLabel.screenBounds) == 1) {
+                        refreshEncodeRows();
+                    }
+                }
+            });
+
+            btnAdd.onClick = function() {
+                if (encodeSlots.length < MAX_ENCODE_SLOTS) {
+                    // Clone the last slot
+                    var src = encodeSlots[encodeSlots.length - 1];
+                    encodeSlots.push(cloneSlot(src));
+                    saveEncodeSettings();
+                    refreshEncodeRows();
+                }
+            };
+
+            btnRemove.onClick = function() {
+                if (encodeSlots.length > 1 && rowIdx < encodeSlots.length) {
+                    encodeSlots.splice(rowIdx, 1);
+                    saveEncodeSettings();
+                    refreshEncodeRows();
+                }
+            };
+
+            encRows.push({
+                grp:       g,
+                cb:        cb,
+                label:     stLabel,
+                btnRemove: btnRemove,
+                btnAdd:    btnAdd,
+                tint:      tintLabel,
+                setColor:  setLabelColor
+            });
+        })(_r);
+    }
+
+    // ── Refresh all rows from encodeSlots state ──────────────────────────────
+    function refreshEncodeRows() {
+        for (var i = 0; i < MAX_ENCODE_SLOTS; i++) {
+            var row = encRows[i];
+            if (i < encodeSlots.length) {
+                var sl = encodeSlots[i];
+                row.grp.visible     = true;
+                row.grp.maximumSize = [9999, 9999];  // unconstrain height
+                row.cb.value        = sl.enabled;
+                row.label.text      = sl.enabled ? slotSummary(sl) : "Off";
+                row.tint();
+                // × always visible; disabled when only 1 slot
+                row.btnRemove.visible = true;
+                row.btnRemove.enabled = (encodeSlots.length > 1);
+                // + visible on the last active row when room for more
+                row.btnAdd.visible = (i == encodeSlots.length - 1 && encodeSlots.length < MAX_ENCODE_SLOTS);
+            } else {
+                row.grp.visible     = false;
+                row.grp.maximumSize = [9999, 0];     // collapse height to zero
+            }
         }
-    });
+        // Reflow panel and parent tab so height adjusts
+        encP.layout.layout(true);
+        submitTab.layout.layout(true);
+    }
+
+    refreshEncodeRows();
 
 
     // ── Encoding settings dialog ──────────────────────────────────────────────
 
-    function openEncodeSettingsDialog(anchorBounds) {
-        var dlg = new Window("dialog", "Post-Render Settings", undefined, { resizeable: false });
+    function openEncodeSettingsDialog(slotIndex, anchorBounds) {
+        var slot = encodeSlots[slotIndex];
+        var dlg = new Window("dialog", "Post-Render Settings" + (encodeSlots.length > 1 ? " [" + (slotIndex + 1) + "]" : ""), undefined, { resizeable: false });
         dlg.orientation   = "column";
         dlg.alignChildren = ["center", "top"];
         dlg.spacing       = 10;
@@ -920,7 +951,7 @@
         for (var i = 0; i < pLabels.length; i++) dlgDdCodec.add("item", pLabels[i]);
         dlgDdCodec.selection = 0;
         for (var i = 0; i < dlgDdCodec.items.length; i++) {
-            if (dlgDdCodec.items[i].text == initEncodePreset) { dlgDdCodec.selection = i; break; }
+            if (dlgDdCodec.items[i].text == slot.preset) { dlgDdCodec.selection = i; break; }
         }
 
         var resPnl = videoGrp.add("panel", undefined, "Resolution");
@@ -931,7 +962,7 @@
         resPnl.preferredSize.width    = DD_W;
         var dlgDdRes = resPnl.add("dropdownlist", undefined, ["Full", "Half"]);
         dlgDdRes.preferredSize.width  = DD_W;
-        dlgDdRes.selection = initEncodeHalf ? 1 : 0;
+        dlgDdRes.selection = slot.half ? 1 : 0;
         dlgDdRes.helpTip   = "Full - match source. \nHalf - shrink resolution 50%";
 
         // ── Destination ────────────────────────────────────────────────────────
@@ -942,12 +973,9 @@
         destPnl.spacing              = 6;
         destPnl.preferredSize.width  = COL_W;
 
-        var dlgEtDest = destPnl.add("edittext", undefined, initEncodeOutputPath || "");
+        var dlgEtDest = destPnl.add("edittext", undefined, slot.outputPath || "");
         dlgEtDest.preferredSize.width = ET_W;
         dlgEtDest.helpTip   = "Output folder for encoded files. Leave empty to place next to source.";
-        dlgEtDest.onChange = function() {
-            initEncodeOutputPath = trim(dlgEtDest.text);
-        };
 
         var dlgBtnDestBrowse = destPnl.add("button", undefined, "\u2026");
         dlgBtnDestBrowse.preferredSize = [30, 20];
@@ -971,8 +999,7 @@
             var folder = Folder.selectDialog("Select output folder for encoded files",
                              seedPath ? new Folder(seedPath) : undefined);
             if (folder) {
-                initEncodeOutputPath = folder.fsName;
-                dlgEtDest.text       = initEncodeOutputPath;
+                dlgEtDest.text = folder.fsName;
             }
         };
 
@@ -985,32 +1012,21 @@
 
         // ── Audio ─────────────────────────────────────────────────────────────
         var dlgCbAudio = cbGrp.add("checkbox", undefined, "Include audio from comps");
-        dlgCbAudio.value   = initEncodeAudio;
+        dlgCbAudio.value   = slot.audio;
         dlgCbAudio.helpTip = "Auto-detect audio layers in each comp and mux into the encoded output.\n"
                            + "Uses the topmost enabled audio layer. Precomped audio is ignored.";
 
         var dlgCbSeqOnly = cbGrp.add("checkbox", undefined, "Only encode image sequences");
-        dlgCbSeqOnly.value   = initEncodeSeqOnly;
+        dlgCbSeqOnly.value   = slot.seqOnly;
         dlgCbSeqOnly.helpTip = "If checked, only image sequence outputs are encoded.\n"
                              + "Movie outputs (.mov, .mp4) are skipped.";
 
-        // ── Separate batch ─────────────────────────────────────────────────────
-        var dlgCbSepBatch = cbGrp.add("checkbox", undefined, "Submit as separate batch");
-        dlgCbSepBatch.value   = initEncodeSeparateBatch;
-        dlgCbSepBatch.helpTip = "If checked, encode jobs are grouped into their own batch.\n"
-                              + "By default they are grouped with their render job.";
-
-        // ── NotchLC gating: disable inapplicable controls ────────────────────
-        // NotchLC does not support half-res scaling or audio muxing.
-        function updateNotchLCGating() {
-            var sel    = dlgDdCodec.selection ? dlgDdCodec.selection.text : "";
-            var preset = getPresetByLabel(sel);
-            var isNotch = (preset.engine == "notchlc");
-            dlgDdRes.enabled   = !isNotch;
-            dlgCbAudio.enabled = !isNotch;
-        }
-        dlgDdCodec.onChange = updateNotchLCGating;
-        updateNotchLCGating(); // set initial state
+        // ── Append suffix ───────────────────────────────────────────────────────
+        var dlgCbSuffix = cbGrp.add("checkbox", undefined, "Append codec name to filename");
+        dlgCbSuffix.value   = slot.appendSuffix;
+        dlgCbSuffix.helpTip = "Append the codec suffix to the output filename.\n"
+                            + "Prevents overwrites when multiple encode passes\n"
+                            + "target the same folder (e.g. _prores422hq, _h264).";
 
         // ── Divider ────────────────────────────────────────────────────────────
         var divider = dlg.add("panel");
@@ -1034,21 +1050,21 @@
         dlgBtnSave.preferredSize.width   = BTN_W;
 
         dlgBtnReset.onClick = function() {
-            initEncodeOutputPath    = "";
             dlgEtDest.text          = "";
             dlgDdCodec.selection    = 0;
             dlgDdRes.selection      = 0;
             dlgCbAudio.value        = true;
             dlgCbSeqOnly.value      = true;
-            dlgCbSepBatch.value     = false;
+            dlgCbSuffix.value       = false;
         };
 
         dlgBtnSave.onClick = function() {
-            if (dlgDdCodec.selection) initEncodePreset = dlgDdCodec.selection.text;
-            initEncodeHalf          = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
-            initEncodeAudio         = dlgCbAudio.value;
-            initEncodeSeqOnly       = dlgCbSeqOnly.value;
-            initEncodeSeparateBatch = dlgCbSepBatch.value;
+            slot.preset        = dlgDdCodec.selection ? dlgDdCodec.selection.text : slot.preset;
+            slot.half          = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
+            slot.outputPath    = trim(dlgEtDest.text);
+            slot.audio         = dlgCbAudio.value;
+            slot.seqOnly       = dlgCbSeqOnly.value;
+            slot.appendSuffix  = dlgCbSuffix.value;
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -1135,7 +1151,7 @@
     settingsTab.orientation   = "column";
     settingsTab.alignChildren = ["fill", "top"];
     settingsTab.spacing       = 6;
-    settingsTab.margins       = [10, 10, 8, 10];
+    settingsTab.margins       = [10, 10, 10,10];
 
 
     // ── Worker Settings ──────────────────────────────────────────────────────
@@ -1153,10 +1169,9 @@
     addLabel(machRow, "Machine list");
     var etMachList = machRow.add("edittext", undefined, initMachineList);
     etMachList.alignment           = ["fill", "center"];
-    etMachList.preferredSize.height = 30;
     etMachList.helpTip   = "Enable or disable specific workers.";
     var btMachBrowse = machRow.add("button", undefined, "\u2026");
-    btMachBrowse.size      = [40, 30];
+    btMachBrowse.size      = [40, 20];
     btMachBrowse.alignment = ["right", "center"];
     btMachBrowse.helpTip = "Browse Deadline machine list.";
     btMachBrowse.onClick = function() {
@@ -1172,7 +1187,7 @@
     var limitRow = makeRow(detP);
     addLabel(limitRow, "Machine limit");
     var etWorkerLimit = limitRow.add("edittext", undefined, initWorkerLimit == 0 ? "" : initWorkerLimit + "");
-    etWorkerLimit.size    = [40, 30];
+    etWorkerLimit.size    = [40, 20];
     etWorkerLimit.helpTip = "Maximum number of workers per job. \nLeave empty to use all available AE machines.";
     etWorkerLimit.onChange = function() {
         var v = parseInt(this.text);
@@ -1244,18 +1259,18 @@
     // ██  SUBMIT ENCODE JOB
     // ══════════════════════════════════════════════════════════════════════════
 
-    function submitEncodeJob(jobIds, d, batchName, pri) {
-        var preset    = getPresetByLabel(initEncodePreset);
-        var outputDir = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
-        var info      = buildFfmpegPluginInfo(d, preset, initEncodeHalf, outputDir);
+    function submitEncodeJob(jobIds, d, slot, audioPath, batchName, pri) {
+        var preset    = getPresetByLabel(slot.preset);
+        var outputDir = (slot.outputPath != "") ? slot.outputPath : "";
+        var info      = buildFfmpegPluginInfo(d, preset, slot.half, outputDir, slot.appendSuffix);
         var tf        = getTempFolder();
 
         var encJobName = outputBaseName(d.outputPath) + " - " + preset.label
-                       + (initEncodeHalf ? " Half" : "")
-                       + (d.audioPath != "" ? " + Audio" : "");
+                       + (slot.half ? " Half" : "")
+                       + (audioPath != "" ? " + Audio" : "");
 
         // ── JobInfo ───────────────────────────────────────────────────────────
-        var si = File(tf + "ae_enc_submit_" + d.rqIndex + ".job");
+        var si = File(tf + "ae_enc_submit_" + d.rqIndex + "_" + preset.suffix + ".job");
         si.open("w");
         si.writeln("Plugin=FFmpeg");
         si.writeln("Name="            + encJobName);
@@ -1271,9 +1286,6 @@
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
         si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
-        // OutputDirectory0/OutputFilename0 tell Deadline where the output lives so
-        // Right-click > Explore Output (Ctrl+O) works in the Monitor for FFmpeg jobs.
-        // info.outputFile is a forward-slash full path — split at the last slash.
         var outFwd       = info.outputFile;
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
@@ -1283,90 +1295,25 @@
         si.close();
 
         // ── PluginInfo ────────────────────────────────────────────────────────
-        // Key names confirmed from FFmpeg.py source (GetPluginInfoEntryWithDefault).
-        // Command order: [InputArgs0] -i [InputFile0] [OutputArgs] -y [OutputFile]
-        // Deadline path-maps InputFile0 and OutputFile cross-platform automatically.
-        // -y is hardcoded by the plugin; ReplacePadding0=false because we supply
-        // the %0Nd pattern ourselves via bracketsToDeadlinePadding().
-        var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + ".job");
+        var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + "_" + preset.suffix + ".job");
         pi.open("w");
         pi.writeln("InputFile0="    + info.inputFile);
         pi.writeln("InputArgs0="    + info.inputArgs);
         pi.writeln("ReplacePadding0=false");
-        // Audio: if the comp has an enabled audio layer, pass it as a second input.
-        // ReplacePadding1=false is required — without it the plugin tries to parse
-        // a frame number from the audio filename. Audio codec args go in OutputArgs.
-        var hasAudio = (d.audioPath != "");
+        var hasAudio = (audioPath != "");
         if (hasAudio) {
-            pi.writeln("InputFile1="     + d.audioPath.replace(/\\/g, "/"));
+            pi.writeln("InputFile1="     + audioPath.replace(/\\/g, "/"));
             pi.writeln("ReplacePadding1=false");
         }
-        // -t forces output duration to match the video exactly:
-        // audio longer than the comp is trimmed, audio shorter leaves silence.
         var audioArgs = "";
         if (hasAudio) {
             var totalFrames = d.endFrame - d.startFrame + 1;
             var duration = totalFrames / d.fps;
-            // Round to 3 decimal places to avoid floating-point noise
             duration = Math.round(duration * 1000) / 1000;
             audioArgs = " -c:a aac -b:a 320k -t " + duration;
         }
         pi.writeln("OutputFile="    + info.outputFile);
         pi.writeln("OutputArgs="    + info.outputArgs + audioArgs);
-        pi.close();
-
-        callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
-    }
-
-
-    // ══════════════════════════════════════════════════════════════════════════
-    // ██  SUBMIT NOTCHLC JOB
-    // ══════════════════════════════════════════════════════════════════════════
-
-    function submitNotchLCJob(jobIds, d, batchName, pri) {
-        var preset    = getPresetByLabel(initEncodePreset);
-        var outputDir = (initEncodeOutputPath != "") ? initEncodeOutputPath : "";
-        var info      = buildNotchLCArgs(d, preset, outputDir);
-        var tf        = getTempFolder();
-
-        var encJobName = outputBaseName(d.outputPath) + " - " + preset.label;
-
-        // ── JobInfo ───────────────────────────────────────────────────────────
-        var si = File(tf + "ae_notch_submit_" + d.rqIndex + ".job");
-        si.open("w");
-        si.writeln("Plugin=CommandLine");
-        si.writeln("Name="            + encJobName);
-        si.writeln("BatchName="       + batchName);
-        si.writeln("Comment="         + initComment);
-        si.writeln("Group=none");
-        si.writeln("Pool="            + NOTCH_POOL);
-        si.writeln("Priority="        + pri);
-        si.writeln("Frames=0");
-        si.writeln("ChunkSize=1");
-        si.writeln("MachineLimit=1");
-        si.writeln("ConcurrentTasks=1");
-        si.writeln("JobDependencies=" + jobIds);
-        si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
-        // OutputDirectory0/OutputFilename0 for Explore Output in Deadline Monitor
-        var outFwd       = info.outputFile.replace(/\\/g, "/");
-        var lastSlashEnc = outFwd.lastIndexOf("/");
-        var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
-        var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
-        si.writeln("OutputDirectory0=" + encOutDir);
-        si.writeln("OutputFilename0="  + encOutFile);
-        si.close();
-
-        // ── PluginInfo ────────────────────────────────────────────────────────
-        // CommandLine plugin keys: Executable, Arguments, StartupDirectory,
-        // Shell, ShellExecute. No path mapping — Windows-only, literal paths.
-        var pi = File(tf + "ae_notch_plugin_" + d.rqIndex + ".job");
-        pi.open("w");
-        pi.writeln("Executable="       + NOTCHLC_EXE);
-        pi.writeln("Arguments="        + info.args);
-        pi.writeln("StartupDirectory=");
-        pi.writeln("Shell=default");
-        pi.writeln("ShellExecute=False");
         pi.close();
 
         callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
@@ -1401,10 +1348,15 @@
             if (!confirm("Project file is on a local drive. Farm workers may not be able to read it. Continue?"))
                 return;
 
-        if (initEncodeEnabled && initEncodeOutputPath != "") {
-            if (!Folder(initEncodeOutputPath).exists) {
-                if (!confirm("Custom encode output folder does not exist:\n" + initEncodeOutputPath + "\n\nContinue anyway?"))
-                    return;
+        // Warn about custom encode output folders that don't exist
+        for (var es = 0; es < encodeSlots.length; es++) {
+            var esl = encodeSlots[es];
+            if (esl.enabled && esl.outputPath != "") {
+                if (!Folder(esl.outputPath).exists) {
+                    if (!confirm("Encode slot " + (es + 1) + " output folder does not exist:\n" + esl.outputPath + "\n\nContinue anyway?"))
+                        return;
+                    break;  // only warn once
+                }
             }
         }
 
@@ -1459,7 +1411,6 @@
             + ("0" + now.getHours()).slice(-2) + ":"
             + ("0" + now.getMinutes()).slice(-2);
         var sharedBatch = jobPrefix + " (" + stamp + ")";
-        var encodeBatch = jobPrefix + " - Encoding (" + stamp + ")";
 
         var aeVer = app.version.substring(0, app.version.indexOf("x"));
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
@@ -1470,6 +1421,12 @@
         var numEnc = 0;
 
         setStatus("Submitting " + itemData.length + " job" + (itemData.length == 1 ? "" : "s") + "\u2026", "running");
+
+        // Count how many encode slots are active (for status reporting)
+        var enabledSlots = [];
+        for (var es = 0; es < encodeSlots.length; es++) {
+            if (encodeSlots[es].enabled) enabledSlots.push(es);
+        }
 
         var encodeMap = {};
 
@@ -1526,7 +1483,8 @@
                 pi.writeln("MultiMachineEndFrame="   + d.endFrame);
             } else {
                 pi.writeln("MultiMachineMode=false");
-            }            pi.writeln("Version="             + aeVer);
+            }
+            pi.writeln("Version="             + aeVer);
             pi.writeln("SubmittedFromVersion=" + app.version);
             pi.writeln("MultiProcess=false");
             if (parseInt(aeVer) > 8)
@@ -1551,12 +1509,12 @@
             if (renderResult.indexOf("Result=Success") >= 0) {
                 numOK++;
 
-                // Encode: image sequences only (movie items always skipped)
-                if (initEncodeEnabled && (!initEncodeSeqOnly || !d.isMovie)) {
+                // Collect render job ID for encode dependencies
+                if (enabledSlots.length > 0) {
                     var jobId = parseJobId(renderResult);
                     if (jobId != "") {
                         if (!encodeMap[d.outputPath]) {
-                            encodeMap[d.outputPath] = { d: d, jobIds: [] };
+                            encodeMap[d.outputPath] = { d: d, comp: rq.comp, jobIds: [] };
                         }
                         encodeMap[d.outputPath].jobIds.push(jobId);
                     }
@@ -1564,20 +1522,22 @@
             }
         }
 
-        // ── Submit one encode job per unique output sequence ───────────────
-        var encPreset = getPresetByLabel(initEncodePreset);
-        for (var outPath in encodeMap) {
-            var entry     = encodeMap[outPath];
-            var allJobIds = entry.jobIds.join(",");
-            try {
-                if (encPreset.engine == "notchlc") {
-                    submitNotchLCJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
-                } else {
-                    submitEncodeJob(allJobIds, entry.d, initEncodeSeparateBatch ? encodeBatch : sharedBatch, pri);
+        // ── Submit encode jobs: one per (slot × unique output sequence) ────
+        for (var es = 0; es < enabledSlots.length; es++) {
+            var slot = encodeSlots[enabledSlots[es]];
+            for (var outPath in encodeMap) {
+                var entry     = encodeMap[outPath];
+                // Per-slot seq-only filter
+                if (slot.seqOnly && entry.d.isMovie) continue;
+                var allJobIds = entry.jobIds.join(",");
+                var audioPath = findCompAudioSource(entry.comp, slot.audio);
+                var encBatch  = sharedBatch;
+                try {
+                    submitEncodeJob(allJobIds, entry.d, slot, audioPath, encBatch, pri);
+                    numEnc++;
+                } catch (encErr) {
+                    setStatus("Warning: encode job failed for " + entry.d.compName, "error");
                 }
-                numEnc++;
-            } catch (encErr) {
-                setStatus("Warning: encode job failed for " + entry.d.compName, "error");
             }
         }
 
@@ -1586,7 +1546,7 @@
         var msg;
         if (numOK == itemData.length) {
             msg = numOK + (numOK == 1 ? " job" : " jobs") + " submitted";
-            if (initEncodeEnabled && numEnc > 0)
+            if (enabledSlots.length > 0 && numEnc > 0)
                 msg += " + " + numEnc + " encode " + (numEnc == 1 ? "job" : "jobs");
             msg += ".";
             setStatus(msg, "success");
