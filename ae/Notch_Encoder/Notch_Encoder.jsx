@@ -1,10 +1,12 @@
 // ── Notch Encoder ─────────────────────────────────────────────────────────────
-// Standalone dockable ScriptUI panel for After Effects.
-// Submits image sequences and movie files to Deadline for encoding:
-//   NotchLC  → Plugin=CommandLine, "notch" pool (Windows + GPU)
-//   ProRes4444 Alpha → Plugin=FFmpeg, "ae" pool
+// Floating palette for After Effects.
+// Submits image sequences to Deadline for encoding:
+//   NotchLC         → Plugin=CommandLine, "notch" pool (Windows + GPU)
+//   ProRes4444      → Plugin=FFmpeg, "ae" pool (alpha, 10-bit RGBA)
+//   ProRes422 Proxy → Plugin=FFmpeg, "ae" pool (no alpha, lightweight)
 //
-// Hardcoded: Rec.709 colorspace, alpha always on, default 29.97 fps.
+// Hardcoded: Rec.709 colorspace, 29.97 fps default, Optimal quality for NotchLC.
+// Alpha always on for NotchLC and ProRes4444.
 // v1.0
 // ──────────────────────────────────────────────────────────────────────────────
 
@@ -22,21 +24,19 @@
     var AE_POOL     = "ae";
     var NOTCHLC_EXE = "C:\\Program Files\\BitFoundry\\Notch\\NotchLCProcessor.exe";
 
+    var DEFAULT_FPS   = "29.97";
+    var NOTCH_QUALITY = 700;
+
     var SEQ_EXTENSIONS = ["exr", "png", "tiff", "tif", "jpeg", "jpg", "bmp"];
-    var MOV_EXTENSIONS = ["mov", "avi", "mp4", "mxf"];
 
-    var QUALITY_BANDS = [
-        { label: "Good",      value: 100  },
-        { label: "Very Good", value: 300  },
-        { label: "Excellent", value: 500  },
-        { label: "Optimal",   value: 700  },
-        { label: "Best",      value: 900  }
-    ];
-    var DEFAULT_QUALITY_INDEX = 3;
+    var PRORES4444_ARGS   = "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    var PRORES_PROXY_ARGS = "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
 
-    var FPS_OPTIONS = ["29.97", "23.976", "24", "25", "30", "48", "59.94", "60"];
+    var SUBFOLDER_OPTIONS = ["None", "Per codec", "Per render item"];
 
-    var PRORES_CODEC_ARGS = "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    // Layout constants
+    var RIGHT_W    = 370;
+    var PNL_MARGIN = [10, 20, 10, 10];
 
     var queueItems = [];
 
@@ -74,10 +74,6 @@
     }
     function isSeqExt(ext) {
         for (var i = 0; i < SEQ_EXTENSIONS.length; i++) if (SEQ_EXTENSIONS[i] == ext) return true;
-        return false;
-    }
-    function isMovExt(ext) {
-        for (var i = 0; i < MOV_EXTENSIONS.length; i++) if (MOV_EXTENSIONS[i] == ext) return true;
         return false;
     }
     function parseFrameNumber(nameNoExt) {
@@ -131,9 +127,6 @@
             throw new Error("deadlinecommand not found at: " + exe);
         return result;
     }
-
-
-    // ── Temp folder ───────────────────────────────────────────────────────────
 
     function getTempFolder() {
         if (tempFolder != "") return tempFolder;
@@ -193,31 +186,39 @@
         nf.close();
     }
 
-    var initPriority    = clampValue(parseInt(getIniSetting("Priority", "50")), 0, 100);
-    var initQualityIdx  = clampValue(parseInt(getIniSetting("QualityIndex", String(DEFAULT_QUALITY_INDEX))), 0, QUALITY_BANDS.length - 1);
-    var initFpsIdx      = clampValue(parseInt(getIniSetting("FpsIndex", "0")), 0, FPS_OPTIONS.length - 1);
-    var initOutputPath  = getIniSetting("OutputPath", "");
-    var initAppendCodec = parseBool(getIniSetting("AppendCodec", "true"));
-    var initBatchName   = getIniSetting("BatchName", "Notch Encode");
-    var initNotchLC     = parseBool(getIniSetting("NotchLC", "true"));
-    var initProRes      = parseBool(getIniSetting("ProRes", "true"));
+    var initPriority     = clampValue(parseInt(getIniSetting("Priority", "50")), 0, 100);
+    var initOutputPath   = getIniSetting("OutputPath", "");
+    var initBatchName    = getIniSetting("BatchName", "");
+    var initNotchLC      = parseBool(getIniSetting("NotchLC", "true"));
+    var initProRes       = parseBool(getIniSetting("ProRes", "true"));
+    var initProxy        = parseBool(getIniSetting("Proxy", "false"));
+    var initAppendCodec  = parseBool(getIniSetting("AppendCodec", "true"));
+    var initSubfolderIdx = clampValue(parseInt(getIniSetting("SubfolderMode", "0")), 0, SUBFOLDER_OPTIONS.length - 1);
 
 
     // ── Sequence detection ────────────────────────────────────────────────────
 
-    // Scans a single folder for image sequences and movie files.
+    // Returns a clean stem name from a sequence prefix.
+    // "comp_render_" → "comp_render"  (strips trailing separator)
+    function cleanStem(prefix) {
+        var s = prefix;
+        if (s.length > 0) {
+            var lc = s.charAt(s.length - 1);
+            if (lc == "_" || lc == "." || lc == "-") s = s.substring(0, s.length - 1);
+        }
+        return s;
+    }
+
     function scanSingleFolder(folderPath) {
         var folder = Folder(folderPath);
         if (!folder.exists) return [];
         var files = folder.getFiles();
         if (!files || files.length == 0) return [];
         var seqBuckets = {};
-        var movies = [];
         for (var i = 0; i < files.length; i++) {
             if (files[i] instanceof Folder) continue;
             var name = files[i].displayName;
             var ext  = getExtension(name);
-            if (isMovExt(ext)) { movies.push(files[i]); continue; }
             if (!isSeqExt(ext)) continue;
             var dotIdx = name.lastIndexOf(".");
             var nameNoExt = name.substring(0, dotIdx);
@@ -234,48 +235,41 @@
             bucket.sort(function(a, b) { return a.num - b.num; });
             var first = bucket[0], last = bucket[bucket.length - 1];
             var dotPos = key.lastIndexOf(".");
+            var prefix = key.substring(0, dotPos);
+            var stem   = cleanStem(prefix);
             results.push({
-                name:       key.substring(0, dotPos) + "[" + padNumber(first.num, first.padding) + "-" + padNumber(last.num, first.padding) + "]." + key.substring(dotPos + 1),
-                sourcePath: first.file.fsName, sourceDir: folderPath,
-                isSequence: true, firstFrame: first.file.fsName,
-                startFrame: first.num, endFrame: last.num, padding: first.padding,
-                fps: 0, width: 0, height: 0, frameCount: bucket.length
-            });
-        }
-        for (var m = 0; m < movies.length; m++) {
-            var fwd = movies[m].fsName.replace(/\\/g, "/");
-            results.push({
-                name: movies[m].displayName, sourcePath: movies[m].fsName,
-                sourceDir: fwd.substring(0, fwd.lastIndexOf("/")),
-                isSequence: false, firstFrame: movies[m].fsName,
-                startFrame: 0, endFrame: 0, padding: 0, fps: 0, width: 0, height: 0, frameCount: 0
+                name:       stem,
+                sourcePath: first.file.fsName,
+                sourceDir:  folderPath,
+                isSequence: true,
+                firstFrame: first.file.fsName,
+                startFrame: first.num,
+                endFrame:   last.num,
+                padding:    first.padding,
+                fps:        0,
+                width:      0,
+                height:     0,
+                frameCount: bucket.length
             });
         }
         return results;
     }
 
-    // Recursively scans all folders under the given root.
-    function scanFolderRecursive(rootPath) {
-        var allResults = [];
-        var stack = [Folder(rootPath)];
-        while (stack.length > 0) {
-            var current = stack.pop();
-            if (!current.exists) continue;
-            // Scan this folder for sequences/movies
-            var found = scanSingleFolder(current.fsName);
-            for (var i = 0; i < found.length; i++) allResults.push(found[i]);
-            // Push child folders onto stack
-            var children = current.getFiles();
-            if (children) {
-                for (var j = 0; j < children.length; j++) {
-                    if (children[j] instanceof Folder) stack.push(children[j]);
+    function scanFolderOneLevel(rootPath) {
+        var allResults = scanSingleFolder(rootPath);
+        var root = Folder(rootPath);
+        var children = root.getFiles();
+        if (children) {
+            for (var i = 0; i < children.length; i++) {
+                if (children[i] instanceof Folder) {
+                    var sub = scanSingleFolder(children[i].fsName);
+                    for (var j = 0; j < sub.length; j++) allResults.push(sub[j]);
                 }
             }
         }
         return allResults;
     }
 
-    // Scans SELECTED footage items in the AE project panel.
     function scanSelectedProjectItems() {
         var results = [];
         if (!app.project) return results;
@@ -288,39 +282,39 @@
             if (!src || !(src instanceof FileSource) || src.isStill) continue;
             var filePath = item.file.fsName;
             var ext = getExtension(item.file.displayName);
-            if (isSeqExt(ext)) {
-                var fps = item.frameRate || 0;
-                var totalFrames = Math.round(item.duration * fps);
-                var nameNoExt = item.file.displayName;
-                var dotIdx = nameNoExt.lastIndexOf(".");
-                nameNoExt = nameNoExt.substring(0, dotIdx);
-                var parsed = parseFrameNumber(nameNoExt);
-                var sf = parsed ? parsed.num : 0;
-                var fwd = filePath.replace(/\\/g, "/");
-                results.push({
-                    name: item.name + " [" + sf + "-" + (sf + totalFrames - 1) + "]",
-                    sourcePath: filePath, sourceDir: fwd.substring(0, fwd.lastIndexOf("/")),
-                    isSequence: true, firstFrame: filePath,
-                    startFrame: sf, endFrame: sf + totalFrames - 1,
-                    padding: parsed ? parsed.padding : 4,
-                    fps: fps, width: item.width, height: item.height, frameCount: totalFrames
-                });
-            } else if (isMovExt(ext)) {
-                var fwd2 = filePath.replace(/\\/g, "/");
-                results.push({
-                    name: item.name, sourcePath: filePath,
-                    sourceDir: fwd2.substring(0, fwd2.lastIndexOf("/")),
-                    isSequence: false, firstFrame: filePath,
-                    startFrame: 0, endFrame: 0, padding: 0,
-                    fps: item.frameRate || 0, width: item.width, height: item.height, frameCount: 0
-                });
-            }
+            if (!isSeqExt(ext)) continue;  // sequences only
+            var fps = item.frameRate || 0;
+            var totalFrames = Math.round(item.duration * fps);
+            var nameNoExt = item.file.displayName;
+            var dotIdx = nameNoExt.lastIndexOf(".");
+            nameNoExt = nameNoExt.substring(0, dotIdx);
+            var parsed = parseFrameNumber(nameNoExt);
+            var sf = parsed ? parsed.num : 0;
+            var fwd = filePath.replace(/\\/g, "/");
+            // Clean stem: use AE item name but strip any trailing frame range if present
+            var displayName = item.name;
+            // AE sometimes appends " [0000-0999]" to sequence names — strip it
+            displayName = displayName.replace(/\s*\[\d+-\d+\]\s*$/, "");
+            results.push({
+                name:       displayName,
+                sourcePath: filePath,
+                sourceDir:  fwd.substring(0, fwd.lastIndexOf("/")),
+                isSequence: true,
+                firstFrame: filePath,
+                startFrame: sf,
+                endFrame:   sf + totalFrames - 1,
+                padding:    parsed ? parsed.padding : 4,
+                fps:        fps,
+                width:      item.width,
+                height:     item.height,
+                frameCount: totalFrames
+            });
         }
         return results;
     }
 
 
-    // ── FPS helpers ───────────────────────────────────────────────────────────
+    // ── FPS / path helpers ────────────────────────────────────────────────────
 
     function canonicalizeFps(fps) {
         var f = parseFloat(fps);
@@ -346,40 +340,23 @@
     }
     function resolveItemFps(item) {
         if (item.fps > 0) return String(item.fps);
-        return ddFps.selection ? ddFps.selection.text : "29.97";
+        return DEFAULT_FPS;
     }
 
-
-    // ── Output path builders ──────────────────────────────────────────────────
-
-    function sourceBaseName(item) {
-        var fwd = item.sourcePath.replace(/\\/g, "/");
-        var lastSlash = fwd.lastIndexOf("/");
-        var fname = lastSlash >= 0 ? fwd.substring(lastSlash + 1) : fwd;
-        var dotIdx = fname.lastIndexOf(".");
-        var nameNoExt = dotIdx > 0 ? fname.substring(0, dotIdx) : fname;
-        if (item.isSequence) {
-            var parsed = parseFrameNumber(nameNoExt);
-            if (parsed) nameNoExt = parsed.prefix;
-            if (nameNoExt.length > 0) {
-                var lc = nameNoExt.charAt(nameNoExt.length - 1);
-                if (lc == "_" || lc == ".") nameNoExt = nameNoExt.substring(0, nameNoExt.length - 1);
-            }
-        }
-        return nameNoExt;
-    }
-
-    function resolveOutputDir(item) {
+    function resolveOutputDir(item, codecFolder) {
         var customPath = trim(etOutputPath.text);
         var outDir = customPath != "" ? customPath.replace(/\\/g, "/") : item.sourceDir.replace(/\\/g, "/");
         if (outDir.charAt(outDir.length - 1) == "/") outDir = outDir.substring(0, outDir.length - 1);
+        var subMode = ddSubfolder.selection ? ddSubfolder.selection.index : 0;
+        if (subMode == 1) outDir += "/" + codecFolder;
+        else if (subMode == 2) outDir += "/" + item.name;
         return outDir;
     }
 
-    function buildOutputPath(item, codecSuffix, ext) {
-        var stem = sourceBaseName(item);
+    function buildOutputPath(item, codecFolder, codecSuffix, ext) {
+        var stem = item.name;
         if (cbAppendCodec.value) stem += codecSuffix;
-        return resolveOutputDir(item) + "/" + stem + "." + ext;
+        return resolveOutputDir(item, codecFolder) + "/" + stem + "." + ext;
     }
 
     function sourceToFfmpegPattern(item) {
@@ -396,51 +373,30 @@
     }
 
 
-    // ── NotchLC argument builder ──────────────────────────────────────────────
+    // ── Argument builders ─────────────────────────────────────────────────────
 
     function buildNotchArgs(item) {
         var fps     = fpsToDecimal(canonicalizeFps(resolveItemFps(item)));
-        var outFile = buildOutputPath(item, "_Notch", "mov");
-        var quality = QUALITY_BANDS[ddQuality.selection ? ddQuality.selection.index : DEFAULT_QUALITY_INDEX].value;
-
+        var outFile = buildOutputPath(item, "NotchLC", "_Notch", "mov");
         var args = "-fps " + fps
             + " -colourspace rec709 -metacolorprofile rec709"
-            + " -quality " + quality
-            + " -alpha -benchmark";
-
-        if (item.isSequence) {
-            args += " -is \"" + item.firstFrame.replace(/\\/g, "/") + "\" " + item.startFrame + " " + item.endFrame;
-        } else {
-            args += " \"" + item.sourcePath.replace(/\\/g, "/") + "\"";
-        }
-        args += " \"" + outFile + "\"";
+            + " -quality " + NOTCH_QUALITY
+            + " -alpha -benchmark"
+            + " -is \"" + item.firstFrame.replace(/\\/g, "/") + "\" " + item.startFrame + " " + item.endFrame
+            + " \"" + outFile + "\"";
         return { args: args, outputFile: outFile };
     }
 
-
-    // ── ProRes FFmpeg PluginInfo builder ───────────────────────────────────────
-
-    function buildProResInfo(item) {
+    function buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix) {
         var fps     = canonicalizeFps(resolveItemFps(item));
-        var outFile = buildOutputPath(item, "_ProRes", "mov");
-
+        var outFile = buildOutputPath(item, codecFolder, codecSuffix, "mov");
         var srcExt   = getExtension(item.sourcePath);
         var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
-
-        var inputFile, inputArgs;
-        if (item.isSequence) {
-            inputFile = sourceToFfmpegPattern(item);
-            inputArgs = "-framerate " + fps + " -start_number " + item.startFrame + gammaArg;
-        } else {
-            inputFile = item.sourcePath.replace(/\\/g, "/");
-            inputArgs = gammaArg;
-        }
-
+        var inputFile = sourceToFfmpegPattern(item);
+        var inputArgs = "-framerate " + fps + " -start_number " + item.startFrame + gammaArg;
         return {
-            inputFile:  inputFile,
-            inputArgs:  inputArgs,
-            outputFile: outFile,
-            outputArgs: "-r " + fps + " " + PRORES_CODEC_ARGS
+            inputFile: inputFile, inputArgs: inputArgs,
+            outputFile: outFile, outputArgs: "-r " + fps + " " + codecArgs
         };
     }
 
@@ -449,128 +405,175 @@
     // ██  BUILD PANEL
     // ══════════════════════════════════════════════════════════════════════════
 
-    var panel = (thisObj instanceof Panel)
-        ? thisObj
-        : new Window("palette", SCRIPT_NAME, undefined, { resizeable: true });
-    panel.orientation   = "column";
-    panel.alignChildren = ["fill", "fill"];
-    panel.spacing       = 4;
-    panel.margins       = 8;
-
-    var PNL_MARGINS = [10, 10, 10, 10];
-
-    function makeRow(parent) {
-        var g = parent.add("group");
-        g.orientation = "row"; g.alignChildren = ["left", "center"];
-        g.alignment = ["fill", "top"]; g.spacing = 6;
-        return g;
-    }
+    var panel = new Window("palette", SCRIPT_NAME, undefined, { resizeable: true });
+    panel.orientation   = "row";
+    panel.alignChildren = ["left", "top"];
+    panel.spacing       = 10;
+    panel.margins       = [10, 10, 10, 10];
 
 
-    // ── Job ───────────────────────────────────────────────────────────────────
+    // ── LEFT COLUMN — Queue ───────────────────────────────────────────────────
 
-    var jobP = panel.add("panel", undefined, "");
-    jobP.orientation = "column"; jobP.alignChildren = ["fill", "top"];
-    jobP.margins = PNL_MARGINS; jobP.spacing = 5;
+    var colLeft = panel.add("group");
+    colLeft.preferredSize.height = 380;
+    colLeft.orientation   = "column";
+    colLeft.alignChildren = ["fill", "bottom"];
+    colLeft.spacing       = 0;
 
-    var jobRow = makeRow(jobP);
-    var stBatch = jobRow.add("statictext", undefined, "Batch");
-    stBatch.size = [40, 20];
-    var etBatchName = jobRow.add("edittext", undefined, initBatchName);
-    etBatchName.alignment = ["fill", "center"];
-    etBatchName.helpTip = "Batch name in Deadline Monitor.";
-    var stPri = jobRow.add("statictext", undefined, "Priority");
-    stPri.size = [45, 20];
-    var etPri = jobRow.add("edittext", undefined, String(initPriority));
-    etPri.size = [35, 20];
+    var queueP = colLeft.add("panel", undefined, "Queue");
+    queueP.orientation   = "column";
+    queueP.alignChildren = ["fill", "top"];
+    queueP.spacing       = 10;
+    queueP.margins       = PNL_MARGIN;
+
+    var lbQueue = queueP.add("listbox", undefined, [], {
+        multiselect: true,
+        numberOfColumns: 3,
+        showHeaders:     true,
+        columnTitles:    ["Name", "Length", "FPS"],
+        columnWidths:    [220, 80, 60]
+    });
+    lbQueue.preferredSize.width  = 380;
+    lbQueue.preferredSize.height = 250;
+
+    // Button bar
+    var btnBarP = colLeft.add("panel", undefined, "");
+    btnBarP.orientation   = "column";
+    btnBarP.alignChildren = ["fill", "top"];
+    btnBarP.spacing       = 10;
+    btnBarP.margins       = 10;
+
+    var btnBarRow = btnBarP.add("group");
+    btnBarRow.orientation   = "row";
+    btnBarRow.alignChildren = ["left", "bottom"];
+    btnBarRow.spacing       = 50;
+
+    var btnGrpL = btnBarRow.add("group");
+    btnGrpL.orientation = "row"; btnGrpL.spacing = 10;
+    var btnFile    = btnGrpL.add("button", undefined, "+ File");
+    btnFile.preferredSize.width = 80;
+    btnFile.helpTip = "Select a folder \u2014 scans it and immediate subfolders.";
+    var btnProject = btnGrpL.add("button", undefined, "+ Project");
+    btnProject.preferredSize.width = 80;
+    btnProject.helpTip = "Add selected footage from the AE project panel.";
+
+    var btnGrpR = btnBarRow.add("group");
+    btnGrpR.orientation = "row"; btnGrpR.spacing = 10;
+    var btnRemove = btnGrpR.add("button", undefined, "Remove");
+    btnRemove.preferredSize.width = 80;
+    var btnClear  = btnGrpR.add("button", undefined, "Clear");
+    btnClear.preferredSize.width = 80;
+
+
+    // ── RIGHT COLUMN ──────────────────────────────────────────────────────────
+
+    var colRight = panel.add("group");
+    colRight.orientation   = "column";
+    colRight.alignChildren = ["fill", "center"];
+    colRight.spacing       = 0;
+
+    // ── Render Settings ───────────────────────────────────────────────────────
+
+    var renderP = colRight.add("panel", undefined, "Render Settings");
+    renderP.preferredSize.width = RIGHT_W;
+    renderP.orientation   = "row";
+    renderP.alignChildren = ["left", "top"];
+    renderP.spacing       = 20;
+    renderP.margins       = PNL_MARGIN;
+
+    var batchGrp = renderP.add("group");
+    batchGrp.orientation   = "column";
+    batchGrp.alignChildren = ["left", "center"];
+    batchGrp.spacing       = 5;
+    batchGrp.add("statictext", undefined, "Batch Name");
+    var etBatchName = batchGrp.add("edittext", undefined, initBatchName);
+    etBatchName.preferredSize.width  = 260;
+    etBatchName.preferredSize.height = 26;
+    etBatchName.helpTip = "Leave empty for auto-generated name.";
+
+    var priGrp = renderP.add("group");
+    priGrp.orientation   = "column";
+    priGrp.alignChildren = ["left", "center"];
+    priGrp.spacing       = 5;
+    priGrp.add("statictext", undefined, "Priority");
+    var etPri = priGrp.add("edittext {justify: 'center'}", undefined, String(initPriority));
+    etPri.preferredSize.width  = 40;
+    etPri.preferredSize.height = 26;
     etPri.helpTip = "0\u2013100 (0 = lowest).";
     etPri.onChange = function() { this.text = clampValue(parseInt(this.text), 0, maximumPriority) + ""; };
 
-
-    // ── Source ─────────────────────────────────────────────────────────────────
-
-    var srcP = panel.add("panel", undefined, "Source");
-    srcP.orientation = "column"; srcP.alignChildren = ["fill", "fill"];
-    srcP.alignment = ["fill", "fill"]; srcP.margins = PNL_MARGINS; srcP.spacing = 4;
-
-    var lbQueue = srcP.add("listbox", undefined, [], {
-        multiselect: true, numberOfColumns: 3, showHeaders: true,
-        columnTitles: ["Name", "Frames", "FPS"], columnWidths: [200, 70, 45]
-    });
-    lbQueue.alignment = ["fill", "fill"]; lbQueue.preferredSize.height = 100;
-
-    var srcBtnRow = srcP.add("group");
-    srcBtnRow.orientation = "row"; srcBtnRow.alignChildren = ["left", "center"];
-    srcBtnRow.alignment = ["fill", "top"]; srcBtnRow.spacing = 4;
-    var btnBrowse      = srcBtnRow.add("button", undefined, "+ Folder\u2026");
-    btnBrowse.helpTip  = "Select a parent folder \u2014 recursively scans all subfolders.";
-    var btnFromProject = srcBtnRow.add("button", undefined, "+ Project");
-    btnFromProject.helpTip = "Add selected footage items from the AE project panel.";
-    var btnRemove      = srcBtnRow.add("button", undefined, "Remove");
-    var btnClearQueue  = srcBtnRow.add("button", undefined, "Clear");
-
-
-    // ── Encode ────────────────────────────────────────────────────────────────
-
-    var encP = panel.add("panel", undefined, "Encode");
-    encP.orientation = "column"; encP.alignChildren = ["fill", "top"];
-    encP.margins = PNL_MARGINS; encP.spacing = 5;
-
-    var encRow1 = makeRow(encP);
-    var cbNotchLC = encRow1.add("checkbox", undefined, "NotchLC");
-    cbNotchLC.value = initNotchLC;
-    cbNotchLC.helpTip = "Encode to NotchLC .mov via GPU (notch pool).";
-    var cbProRes = encRow1.add("checkbox", undefined, "ProRes 4444");
-    cbProRes.value = initProRes;
-    cbProRes.helpTip = "Encode to ProRes 4444 Alpha .mov via FFmpeg (ae pool).";
-
-    var encRow2 = makeRow(encP);
-    var stFps = encRow2.add("statictext", undefined, "FPS");
-    stFps.size = [25, 20];
-    var ddFps = encRow2.add("dropdownlist", undefined, FPS_OPTIONS);
-    ddFps.selection = initFpsIdx; ddFps.preferredSize.width = 70;
-    ddFps.helpTip = "Fallback frame rate when source FPS is unknown.";
-    encRow2.add("statictext", undefined, "").preferredSize.width = 8;
-    var stQual = encRow2.add("statictext", undefined, "Quality");
-    stQual.size = [42, 20];
-    var ddQuality = encRow2.add("dropdownlist", undefined);
-    for (var q = 0; q < QUALITY_BANDS.length; q++) ddQuality.add("item", QUALITY_BANDS[q].label);
-    ddQuality.selection = initQualityIdx; ddQuality.preferredSize.width = 80;
-    ddQuality.helpTip = "NotchLC quality band (does not affect ProRes).";
-
-
     // ── Output ────────────────────────────────────────────────────────────────
 
-    var outP = panel.add("panel", undefined, "Output");
-    outP.orientation = "column"; outP.alignChildren = ["fill", "top"];
-    outP.margins = PNL_MARGINS; outP.spacing = 5;
+    var outputP = colRight.add("panel", undefined, "Output");
+    outputP.preferredSize.width = RIGHT_W;
+    outputP.orientation   = "column";
+    outputP.alignChildren = ["fill", "top"];
+    outputP.spacing       = 10;
+    outputP.margins       = PNL_MARGIN;
 
-    var outRow1 = makeRow(outP);
-    var stPath = outRow1.add("statictext", undefined, "Path");
-    stPath.size = [30, 20];
-    var etOutputPath = outRow1.add("edittext", undefined, initOutputPath);
-    etOutputPath.alignment = ["fill", "center"];
+    var codecGrp = outputP.add("group");
+    codecGrp.orientation   = "row";
+    codecGrp.alignChildren = ["left", "center"];
+    codecGrp.spacing       = 30;
+    var cbNotchLC = codecGrp.add("checkbox", undefined, "NotchLC");
+    cbNotchLC.value = initNotchLC;
+    var cbProRes  = codecGrp.add("checkbox", undefined, "ProRes4444");
+    cbProRes.value = initProRes;
+    var cbProxy   = codecGrp.add("checkbox", undefined, "Proxy");
+    cbProxy.value  = initProxy;
+
+    var destGrp = outputP.add("group");
+    destGrp.orientation   = "row";
+    destGrp.alignChildren = ["left", "center"];
+    destGrp.spacing       = 6;
+    var etOutputPath = destGrp.add("edittext", undefined, initOutputPath);
+    etOutputPath.preferredSize.width  = 300;
+    etOutputPath.preferredSize.height = 26;
     etOutputPath.helpTip = "Output folder. Leave empty to output next to source.";
-    var btnDestBrowse = outRow1.add("button", undefined, "\u2026");
-    btnDestBrowse.preferredSize = [25, 20];
-    btnDestBrowse.alignment = ["right", "center"];
-    var btnDestClear  = outRow1.add("button", undefined, "\u00d7");
-    btnDestClear.preferredSize = [20, 20];
-    btnDestClear.alignment = ["right", "center"];
+    var btnDestBrowse = destGrp.add("button", undefined, "\u2026");
+    btnDestBrowse.preferredSize = [28, 26];
 
-    var outRow2 = makeRow(outP);
-    var cbAppendCodec = outRow2.add("checkbox", undefined, "Append codec to filename");
+    // ── Settings ──────────────────────────────────────────────────────────────
+
+    var settingsP = colRight.add("panel", undefined, "Settings");
+    settingsP.preferredSize.width = RIGHT_W;
+    settingsP.orientation   = "column";
+    settingsP.alignChildren = ["fill", "top"];
+    settingsP.spacing       = 10;
+    settingsP.margins       = PNL_MARGIN;
+
+    var cbAppendCodec = settingsP.add("checkbox", undefined, "Append codec name to filename");
     cbAppendCodec.value = initAppendCodec;
-    cbAppendCodec.helpTip = "NotchLC \u2192 _Notch    ProRes \u2192 _ProRes\nExample: CompName_Notch.mov, CompName_ProRes.mov";
+    cbAppendCodec.helpTip = "NotchLC \u2192 _Notch   ProRes4444 \u2192 _ProRes   Proxy \u2192 _Proxy";
 
+    var subGrp = settingsP.add("group");
+    subGrp.orientation   = "row";
+    subGrp.alignChildren = ["left", "center"];
+    subGrp.spacing       = 10;
+    subGrp.add("statictext", undefined, "Subfolders");
+    var ddSubfolder = subGrp.add("dropdownlist", undefined, SUBFOLDER_OPTIONS);
+    ddSubfolder.selection = initSubfolderIdx;
+    ddSubfolder.preferredSize.width = 150;
+    ddSubfolder.helpTip = "None: flat output.\nPer codec: NotchLC/, ProRes4444/, Proxy/.\nPer render item: subfolder per source.";
 
-    // ── Submit + Status ───────────────────────────────────────────────────────
+    // ── Submit ────────────────────────────────────────────────────────────────
 
-    var btnSubmit = panel.add("button", undefined, "Submit to Deadline");
-    btnSubmit.alignment = ["fill", "bottom"];
+    var submitP = colRight.add("panel", undefined, "");
+    submitP.preferredSize.width = RIGHT_W;
+    submitP.orientation   = "row";
+    submitP.alignChildren = ["center", "top"];
+    submitP.spacing       = 10;
+    submitP.margins       = 10;
 
-    var stStatus = panel.add("statictext", undefined, "Ready.");
-    stStatus.alignment = ["fill", "bottom"]; stStatus.justify = "center";
+    var btnSubmit = submitP.add("button", undefined, "Submit to Deadline");
+    btnSubmit.preferredSize.width  = 340;
+    btnSubmit.preferredSize.height = 36;
+
+    // ── Status ────────────────────────────────────────────────────────────────
+
+    var stStatus = colRight.add("statictext", undefined, "Ready.");
+    stStatus.preferredSize.width = RIGHT_W;
+    stStatus.justify = "center";
     stStatus.graphics.foregroundColor = stStatus.graphics.newPen(
         stStatus.graphics.PenType.SOLID_COLOR, [0.55, 0.55, 0.55], 1);
 
@@ -584,6 +587,17 @@
             stStatus.graphics.PenType.SOLID_COLOR, col, 1);
     }
 
+    // Builds a detailed status string showing loaded count and queued jobs.
+    function buildQueueStatus() {
+        if (queueItems.length == 0) return "Ready.";
+        var parts = [];
+        if (cbNotchLC.value) parts.push(queueItems.length + " NotchLC");
+        if (cbProRes.value)  parts.push(queueItems.length + " ProRes");
+        if (cbProxy.value)   parts.push(queueItems.length + " Proxy");
+        if (parts.length == 0) return queueItems.length + " loaded, no codecs selected.";
+        return queueItems.length + " loaded  \u2014  " + parts.join(" + ") + " queued";
+    }
+
 
     // ══════════════════════════════════════════════════════════════════════════
     // ██  EVENT WIRING
@@ -593,37 +607,47 @@
         lbQueue.removeAll();
         for (var i = 0; i < queueItems.length; i++) {
             var item = queueItems[i];
-            var row = lbQueue.add("item", item.name);
-            row.subItems[0].text = item.isSequence ? (item.startFrame + "-" + item.endFrame) : "movie";
-            row.subItems[1].text = item.fps > 0 ? (Math.round(item.fps * 100) / 100 + "") : "auto";
+            var row  = lbQueue.add("item", item.name);
+            row.subItems[0].text = item.frameCount + " frames";
+            var fpsVal = item.fps > 0 ? (Math.round(item.fps * 100) / 100) : parseFloat(DEFAULT_FPS);
+            row.subItems[1].text = fpsVal + "";
         }
-        setStatus(queueItems.length + " item" + (queueItems.length == 1 ? "" : "s") + " in queue.", "idle");
+        setStatus(buildQueueStatus(), "idle");
     }
+
     function isDuplicate(sp) {
         for (var i = 0; i < queueItems.length; i++) if (queueItems[i].sourcePath == sp) return true;
         return false;
     }
 
-    btnBrowse.onClick = function() {
-        var folder = Folder.selectDialog("Select parent folder (scans all subfolders)");
+    cbNotchLC.onClick = cbProRes.onClick = cbProxy.onClick = function() {
+        setStatus(buildQueueStatus(), "idle");
+    };
+
+    btnFile.onClick = function() {
+        var folder = Folder.selectDialog("Select folder (scans folder and immediate subfolders)");
         if (!folder) return;
         setStatus("Scanning\u2026", "running");
-        var found = scanFolderRecursive(folder.fsName);
-        if (found.length == 0) { setStatus("No sequences or movies found.", "error"); return; }
+        var found = scanFolderOneLevel(folder.fsName);
+        if (found.length == 0) { setStatus("No image sequences found.", "error"); return; }
         var added = 0;
         for (var i = 0; i < found.length; i++) if (!isDuplicate(found[i].sourcePath)) { queueItems.push(found[i]); added++; }
         refreshQueueList();
-        setStatus("Added " + added + " item" + (added == 1 ? "" : "s") + ".", "success");
+        if (added > 0) setStatus("Added " + added + " sequence" + (added == 1 ? "" : "s") + ".  " + buildQueueStatus(), "success");
+        else setStatus("All sequences already in queue.", "idle");
     };
-    btnFromProject.onClick = function() {
+
+    btnProject.onClick = function() {
         if (!app.project) { setStatus("No project open.", "error"); return; }
         var found = scanSelectedProjectItems();
-        if (found.length == 0) { setStatus("No footage items selected.", "error"); return; }
+        if (found.length == 0) { setStatus("No sequences selected in project.", "error"); return; }
         var added = 0;
         for (var i = 0; i < found.length; i++) if (!isDuplicate(found[i].sourcePath)) { queueItems.push(found[i]); added++; }
         refreshQueueList();
-        setStatus("Added " + added + " from project.", "success");
+        if (added > 0) setStatus("Added " + added + " from project.  " + buildQueueStatus(), "success");
+        else setStatus("All items already in queue.", "idle");
     };
+
     btnRemove.onClick = function() {
         var sel = lbQueue.selection;
         if (!sel || sel.length == 0) return;
@@ -633,14 +657,13 @@
         for (var i = 0; i < idx.length; i++) queueItems.splice(idx[i], 1);
         refreshQueueList();
     };
-    btnClearQueue.onClick = function() { queueItems = []; refreshQueueList(); };
+    btnClear.onClick = function() { queueItems = []; refreshQueueList(); };
 
     btnDestBrowse.onClick = function() {
         var seed = trim(etOutputPath.text);
         var folder = Folder.selectDialog("Select output folder", seed ? Folder(seed) : undefined);
         if (folder) etOutputPath.text = folder.fsName;
     };
-    btnDestClear.onClick = function() { etOutputPath.text = ""; };
 
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -648,14 +671,92 @@
     // ══════════════════════════════════════════════════════════════════════════
 
     function saveSettings() {
-        setIniSetting("Priority",     etPri.text);
-        setIniSetting("QualityIndex", String(ddQuality.selection ? ddQuality.selection.index : DEFAULT_QUALITY_INDEX));
-        setIniSetting("FpsIndex",     String(ddFps.selection ? ddFps.selection.index : 0));
-        setIniSetting("OutputPath",   etOutputPath.text);
-        setIniSetting("AppendCodec",  toBoolStr(cbAppendCodec.value));
-        setIniSetting("BatchName",    etBatchName.text);
-        setIniSetting("NotchLC",      toBoolStr(cbNotchLC.value));
-        setIniSetting("ProRes",       toBoolStr(cbProRes.value));
+        setIniSetting("Priority",      etPri.text);
+        setIniSetting("OutputPath",    etOutputPath.text);
+        setIniSetting("BatchName",     etBatchName.text);
+        setIniSetting("NotchLC",       toBoolStr(cbNotchLC.value));
+        setIniSetting("ProRes",        toBoolStr(cbProRes.value));
+        setIniSetting("Proxy",         toBoolStr(cbProxy.value));
+        setIniSetting("AppendCodec",   toBoolStr(cbAppendCodec.value));
+        setIniSetting("SubfolderMode", String(ddSubfolder.selection ? ddSubfolder.selection.index : 0));
+    }
+
+    function submitNotchJob(item, idx, batch, pri, tf) {
+        var info = buildNotchArgs(item);
+        var outFwd    = info.outputFile.replace(/\\/g, "/");
+        var lastSlash = outFwd.lastIndexOf("/");
+        var outFname  = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
+        var dotIdx    = outFname.lastIndexOf(".");
+        var jobName   = dotIdx > 0 ? outFname.substring(0, dotIdx) : outFname;
+
+        var si = File(tf + "notch_si_" + idx + ".job"); si.open("w");
+        si.writeln("Plugin=CommandLine");
+        si.writeln("Name=" + jobName);
+        si.writeln("BatchName=" + batch);
+        si.writeln("Comment=Notch Encoder " + SCRIPT_VERSION);
+        si.writeln("Group=none");
+        si.writeln("Pool=" + NOTCH_POOL);
+        si.writeln("Priority=" + pri);
+        si.writeln("Frames=0");
+        si.writeln("ChunkSize=1");
+        si.writeln("MachineLimit=1");
+        si.writeln("ConcurrentTasks=1");
+        si.writeln("OnJobComplete=Nothing");
+        var oDir  = lastSlash >= 0 ? outFwd.substring(0, lastSlash) : outFwd;
+        var oFile = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
+        si.writeln("OutputDirectory0=" + oDir);
+        si.writeln("OutputFilename0=" + oFile);
+        si.close();
+
+        var pi = File(tf + "notch_pi_" + idx + ".job"); pi.open("w");
+        pi.writeln("Executable=" + NOTCHLC_EXE);
+        pi.writeln("Arguments=" + info.args);
+        pi.writeln("StartupDirectory=");
+        pi.writeln("Shell=default");
+        pi.writeln("ShellExecute=False");
+        pi.close();
+
+        var result = callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
+        return (result.indexOf("Result=Success") >= 0);
+    }
+
+    function submitFfmpegJob(item, idx, codecArgs, codecFolder, codecSuffix, tag, batch, pri, tf) {
+        var info = buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix);
+        var outFwd    = info.outputFile.replace(/\\/g, "/");
+        var lastSlash = outFwd.lastIndexOf("/");
+        var outFname  = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
+        var dotIdx    = outFname.lastIndexOf(".");
+        var jobName   = dotIdx > 0 ? outFname.substring(0, dotIdx) : outFname;
+
+        var si = File(tf + tag + "_si_" + idx + ".job"); si.open("w");
+        si.writeln("Plugin=FFmpeg");
+        si.writeln("Name=" + jobName);
+        si.writeln("BatchName=" + batch);
+        si.writeln("Comment=Notch Encoder " + SCRIPT_VERSION);
+        si.writeln("Group=none");
+        si.writeln("Pool=" + AE_POOL);
+        si.writeln("Priority=" + pri);
+        si.writeln("Frames=0");
+        si.writeln("ChunkSize=1");
+        si.writeln("MachineLimit=1");
+        si.writeln("ConcurrentTasks=1");
+        si.writeln("OnJobComplete=Nothing");
+        var oDir  = lastSlash >= 0 ? outFwd.substring(0, lastSlash) : outFwd;
+        var oFile = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
+        si.writeln("OutputDirectory0=" + oDir);
+        si.writeln("OutputFilename0=" + oFile);
+        si.close();
+
+        var pi = File(tf + tag + "_pi_" + idx + ".job"); pi.open("w");
+        pi.writeln("InputFile0=" + info.inputFile);
+        pi.writeln("InputArgs0=" + info.inputArgs);
+        pi.writeln("ReplacePadding0=false");
+        pi.writeln("OutputFile=" + info.outputFile);
+        pi.writeln("OutputArgs=" + info.outputArgs);
+        pi.close();
+
+        var result = callDeadlineCommand('"' + si.fsName + '" "' + pi.fsName + '"');
+        return (result.indexOf("Result=Success") >= 0);
     }
 
     function submitMain() {
@@ -664,11 +765,12 @@
         try {
 
         if (queueItems.length == 0) { setStatus("Queue is empty.", "error"); return; }
-        if (!cbNotchLC.value && !cbProRes.value) { setStatus("No codecs selected.", "error"); return; }
+        if (!cbNotchLC.value && !cbProRes.value && !cbProxy.value) { setStatus("No codecs selected.", "error"); return; }
 
-        // Warn if both codecs on but no codec suffix — files will overwrite each other
-        if (cbNotchLC.value && cbProRes.value && !cbAppendCodec.value) {
-            if (!confirm("Both codecs are enabled but \"Append codec to filename\" is off.\nOutput files will overwrite each other.\n\nContinue?")) return;
+        var codecCount = (cbNotchLC.value ? 1 : 0) + (cbProRes.value ? 1 : 0) + (cbProxy.value ? 1 : 0);
+        var subMode = ddSubfolder.selection ? ddSubfolder.selection.index : 0;
+        if (codecCount > 1 && !cbAppendCodec.value && subMode != 1) {
+            if (!confirm("Multiple codecs enabled without codec suffix or per-codec subfolders.\nOutput files may overwrite each other.\n\nContinue?")) return;
         }
 
         for (var i = 0; i < queueItems.length; i++) {
@@ -681,7 +783,6 @@
         if (customOut != "" && isLocal(customOut)) { if (!confirm("Output path appears local.\nContinue?")) return; }
         if (customOut != "" && !Folder(customOut).exists) { if (!confirm("Output folder does not exist:\n" + customOut + "\n\nContinue?")) return; }
 
-        // Lazy connect
         if (!isConnected) {
             if (!validateDeadlineExe()) return;
             setStatus("Connecting\u2026", "running");
@@ -701,100 +802,24 @@
             + ("0" + now.getMinutes()).slice(-2);
         var sharedBatch = batchName + " (" + stamp + ")";
         var tf = getTempFolder();
-        var numNotch = 0, numProRes = 0;
+        var numNotch = 0, numProRes = 0, numProxy = 0;
 
-        var totalJobs = queueItems.length * ((cbNotchLC.value ? 1 : 0) + (cbProRes.value ? 1 : 0));
+        var totalJobs = queueItems.length * codecCount;
         setStatus("Submitting " + totalJobs + " job" + (totalJobs == 1 ? "" : "s") + "\u2026", "running");
 
         for (var i = 0; i < queueItems.length; i++) {
             var item = queueItems[i];
-
-            // ── NotchLC ───────────────────────────────────────────────────
-            if (cbNotchLC.value) {
-                var notch = buildNotchArgs(item);
-                var nOutFwd    = notch.outputFile.replace(/\\/g, "/");
-                var nLastSlash = nOutFwd.lastIndexOf("/");
-                var nOutFname  = nLastSlash >= 0 ? nOutFwd.substring(nLastSlash + 1) : nOutFwd;
-                var nDotIdx    = nOutFname.lastIndexOf(".");
-                var nJobName   = nDotIdx > 0 ? nOutFname.substring(0, nDotIdx) : nOutFname;
-
-                var nsi = File(tf + "notch_si_" + i + ".job"); nsi.open("w");
-                nsi.writeln("Plugin=CommandLine");
-                nsi.writeln("Name=" + nJobName);
-                nsi.writeln("BatchName=" + sharedBatch);
-                nsi.writeln("Comment=Notch Encoder " + SCRIPT_VERSION);
-                nsi.writeln("Group=none");
-                nsi.writeln("Pool=" + NOTCH_POOL);
-                nsi.writeln("Priority=" + pri);
-                nsi.writeln("Frames=0");
-                nsi.writeln("ChunkSize=1");
-                nsi.writeln("MachineLimit=1");
-                nsi.writeln("ConcurrentTasks=1");
-                nsi.writeln("OnJobComplete=Nothing");
-                var nOutDir  = nLastSlash >= 0 ? nOutFwd.substring(0, nLastSlash) : nOutFwd;
-                var nOutFile = nLastSlash >= 0 ? nOutFwd.substring(nLastSlash + 1) : nOutFwd;
-                nsi.writeln("OutputDirectory0=" + nOutDir);
-                nsi.writeln("OutputFilename0=" + nOutFile);
-                nsi.close();
-
-                var npi = File(tf + "notch_pi_" + i + ".job"); npi.open("w");
-                npi.writeln("Executable=" + NOTCHLC_EXE);
-                npi.writeln("Arguments=" + notch.args);
-                npi.writeln("StartupDirectory=");
-                npi.writeln("Shell=default");
-                npi.writeln("ShellExecute=False");
-                npi.close();
-
-                var nResult = callDeadlineCommand('"' + nsi.fsName + '" "' + npi.fsName + '"');
-                if (nResult.indexOf("Result=Success") >= 0) numNotch++;
-            }
-
-            // ── ProRes4444 Alpha ──────────────────────────────────────────
-            if (cbProRes.value) {
-                var pr = buildProResInfo(item);
-                var pOutFwd    = pr.outputFile.replace(/\\/g, "/");
-                var pLastSlash = pOutFwd.lastIndexOf("/");
-                var pOutFname  = pLastSlash >= 0 ? pOutFwd.substring(pLastSlash + 1) : pOutFwd;
-                var pDotIdx    = pOutFname.lastIndexOf(".");
-                var pJobName   = pDotIdx > 0 ? pOutFname.substring(0, pDotIdx) : pOutFname;
-
-                var psi = File(tf + "prores_si_" + i + ".job"); psi.open("w");
-                psi.writeln("Plugin=FFmpeg");
-                psi.writeln("Name=" + pJobName);
-                psi.writeln("BatchName=" + sharedBatch);
-                psi.writeln("Comment=Notch Encoder " + SCRIPT_VERSION);
-                psi.writeln("Group=none");
-                psi.writeln("Pool=" + AE_POOL);
-                psi.writeln("Priority=" + pri);
-                psi.writeln("Frames=0");
-                psi.writeln("ChunkSize=1");
-                psi.writeln("MachineLimit=1");
-                psi.writeln("ConcurrentTasks=1");
-                psi.writeln("OnJobComplete=Nothing");
-                var pOutDir  = pLastSlash >= 0 ? pOutFwd.substring(0, pLastSlash) : pOutFwd;
-                var pOutFile = pLastSlash >= 0 ? pOutFwd.substring(pLastSlash + 1) : pOutFwd;
-                psi.writeln("OutputDirectory0=" + pOutDir);
-                psi.writeln("OutputFilename0=" + pOutFile);
-                psi.close();
-
-                var ppi = File(tf + "prores_pi_" + i + ".job"); ppi.open("w");
-                ppi.writeln("InputFile0=" + pr.inputFile);
-                ppi.writeln("InputArgs0=" + pr.inputArgs);
-                ppi.writeln("ReplacePadding0=false");
-                ppi.writeln("OutputFile=" + pr.outputFile);
-                ppi.writeln("OutputArgs=" + pr.outputArgs);
-                ppi.close();
-
-                var pResult = callDeadlineCommand('"' + psi.fsName + '" "' + ppi.fsName + '"');
-                if (pResult.indexOf("Result=Success") >= 0) numProRes++;
-            }
+            if (cbNotchLC.value) { if (submitNotchJob(item, i, sharedBatch, pri, tf)) numNotch++; }
+            if (cbProRes.value)  { if (submitFfmpegJob(item, i, PRORES4444_ARGS, "ProRes4444", "_ProRes", "prores", sharedBatch, pri, tf)) numProRes++; }
+            if (cbProxy.value)   { if (submitFfmpegJob(item, i, PRORES_PROXY_ARGS, "Proxy", "_Proxy", "proxy", sharedBatch, pri, tf)) numProxy++; }
         }
 
-        var numOK  = numNotch + numProRes;
+        var numOK  = numNotch + numProRes + numProxy;
         var failed = totalJobs - numOK;
         var parts  = [];
         if (numNotch > 0)  parts.push(numNotch + " NotchLC");
         if (numProRes > 0) parts.push(numProRes + " ProRes");
+        if (numProxy > 0)  parts.push(numProxy + " Proxy");
         if (numOK == totalJobs) setStatus(parts.join(" + ") + " submitted.", "success");
         else if (numOK == 0) setStatus("All " + totalJobs + " jobs failed.", "error");
         else setStatus(parts.join(" + ") + " submitted, " + failed + " failed.", "error");
@@ -815,11 +840,8 @@
     panel.layout.layout(true);
     panel.layout.resize();
     panel.onResizing = panel.onResize = function() { this.layout.resize(); };
-    if (panel instanceof Window) {
-        panel.minimumSize = [400, panel.preferredSize.height];
-        panel.center();
-        panel.show();
-    }
-    return panel;
+    panel.minimumSize = [800, 420];
+    panel.center();
+    panel.show();
 
 }(this));
