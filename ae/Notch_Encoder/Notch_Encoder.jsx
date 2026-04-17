@@ -1,4 +1,4 @@
-// ── Notch Encoder ─────────────────────────────────────────────────────────────
+﻿// ── Notch Encoder ─────────────────────────────────────────────────────────────
 // Floating palette for After Effects.
 // Submits image sequences to Deadline for encoding:
 //   NotchLC         → Plugin=CommandLine, "notch" pool (Windows + GPU)
@@ -29,8 +29,8 @@
 
     var SEQ_EXTENSIONS = ["exr", "png", "tiff", "tif", "jpeg", "jpg", "bmp"];
 
-    var PRORES4444_ARGS   = "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
-    var PRORES_PROXY_ARGS = "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    var PRORES4444_ARGS   = "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    var PRORES_PROXY_ARGS = "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 5 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
 
     var SUBFOLDER_OPTIONS = ["None", "Per codec", "Per render item"];
 
@@ -291,10 +291,10 @@
             var parsed = parseFrameNumber(nameNoExt);
             var sf = parsed ? parsed.num : 0;
             var fwd = filePath.replace(/\\/g, "/");
-            // Clean stem: use AE item name but strip any trailing frame range if present
-            var displayName = item.name;
-            // AE sometimes appends " [0000-0999]" to sequence names — strip it
-            displayName = displayName.replace(/\s*\[\d+-\d+\]\s*$/, "");
+            // Clean stem: derive from the actual filename on disk, same as folder scan.
+            // AE item.name can be "comp_render_00001.exr" or "comp_render [0000-0999]"
+            // — neither is a clean display name. Use parseFrameNumber on the file.
+            var displayName = parsed ? cleanStem(parsed.prefix) : nameNoExt;
             results.push({
                 name:       displayName,
                 sourcePath: filePath,
@@ -805,6 +805,16 @@
         var numNotch = 0, numProRes = 0, numProxy = 0;
 
         var totalJobs = queueItems.length * codecCount;
+
+        // Pre-create output directories — neither NotchLC nor ffmpeg create them
+        setStatus("Creating output directories\u2026", "running");
+        for (var d = 0; d < queueItems.length; d++) {
+            var dItem = queueItems[d];
+            if (cbNotchLC.value) Folder(resolveOutputDir(dItem, "NotchLC")).create();
+            if (cbProRes.value)  Folder(resolveOutputDir(dItem, "ProRes4444")).create();
+            if (cbProxy.value)   Folder(resolveOutputDir(dItem, "Proxy")).create();
+        }
+
         setStatus("Submitting " + totalJobs + " job" + (totalJobs == 1 ? "" : "s") + "\u2026", "running");
 
         for (var i = 0; i < queueItems.length; i++) {
