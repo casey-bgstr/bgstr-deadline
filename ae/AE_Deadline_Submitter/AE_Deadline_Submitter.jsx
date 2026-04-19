@@ -27,7 +27,10 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v1.2";
+// v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
+//         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
+//         name reads correctly in After Effects and other tools.
+    var SCRIPT_VERSION = "v1.4";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -403,28 +406,32 @@
             label:     "ProRes422 Proxy",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 7 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            metadata:  "Apple ProRes 422 Proxy",
             suffix:    "_ProRes422Proxy"
         },
         {
             label:     "ProRes422HQ",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le -vendor apl0 -q:v 7 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            metadata:  "Apple ProRes 422 HQ",
             suffix:    "_ProRes422HQ"
         },
         {
             label:     "ProRes4444",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            metadata:  "Apple ProRes 4444",
             suffix:    "_ProRes4444"
         },
         {
             label:     "ProRes4444 XQ",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 5 -pix_fmt yuva444p10le -vendor apl0 -bits_per_mb 8000 -quant_mat hq -mbs_per_slice 8 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 5 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            metadata:  "Apple ProRes 4444 XQ",
             suffix:    "_ProRes4444XQ"
         },
         {
@@ -527,11 +534,15 @@
         var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
         var fps      = canonicalizeFps(d.fps);
 
+        // Append encoder metadata tag so AE and other tools read the correct codec name.
+        // Only ProRes presets carry a metadata field; H.264 does not.
+        var metaArg = preset.metadata ? " -metadata:s:v encoder=\"" + preset.metadata + "\"" : "";
+
         return {
             inputFile:  inputFile,
             inputArgs:  "-framerate " + fps + " -start_number " + d.startFrame + gammaArg,
             outputFile: outputFile,
-            outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs
+            outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs + metaArg
         };
     }
 
@@ -1432,10 +1443,9 @@
         var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
         si.writeln("OutputDirectory0=" + encOutDir);
         si.writeln("OutputFilename0="  + encOutFile);
+        // ExtraInfo0: frame range used by FFmpeg.py progress handler to compute % complete
+        si.writeln("ExtraInfo0="       + d.startFrame + "-" + d.endFrame);
         si.close();
-
-        // ── PluginInfo ────────────────────────────────────────────────────────
-        var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + "_" + preset.suffix + ".job");
         pi.open("w");
         pi.writeln("InputFile0="    + info.inputFile);
 
