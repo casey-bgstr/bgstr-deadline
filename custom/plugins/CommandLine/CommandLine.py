@@ -54,6 +54,9 @@ class CommandLinePlugin( DeadlinePlugin ):
 
         self.AddStdoutHandlerCallback( ".*Progress: (\d+)%.*" ).HandleCallback += self.HandleProgress
 
+        # NotchLCProcessor emits "Reading frame N" per frame; compute % from ExtraInfo0 range
+        self.AddStdoutHandlerCallback( r".*Reading frame (\d+).*" ).HandleCallback += self.HandleNotchProgress
+
     def RenderTasks( self ):
         # type: () -> None
         executable = self.GetRenderExecutable()
@@ -64,9 +67,10 @@ class CommandLinePlugin( DeadlinePlugin ):
         self.LogInfo( "Execute in Shell: %s" % shellExecute )
 
         if not shellExecute:
-            self.LogInfo( "Invoking: Run Process" )
-            # StdOut/Err will NOT be captured here as unmanaged process
-            exitCode = self.RunProcess( executable, arguments, startupDir, -1 )
+            self.LogInfo( "Invoking: Managed Direct Process" )
+            self.ShProcess = DirectManagedProcess( self, executable, arguments, startupDir ) # type: ignore
+            self.RunManagedProcess( self.ShProcess )
+            exitCode = self.ShProcess.ExitCode # type: ignore
         else:
             self.LogInfo( "Invoking: Managed Shell Process" )
             self.ShProcess = ShellManagedProcess( self, arguments, startupDir ) # type: ignore
@@ -137,6 +141,22 @@ class CommandLinePlugin( DeadlinePlugin ):
         # type: () -> None
         progress = float( self.GetRegexMatch(1) )
         self.SetProgress( progress )
+
+    def HandleNotchProgress( self ):
+        # type: () -> None
+        # ExtraInfo0 = "startFrame-endFrame" (written by AE Deadline Submitter for NotchLC jobs)
+        rangeStr = self.GetJob().JobExtraInfo0
+        if not rangeStr or "-" not in rangeStr:
+            return
+        try:
+            parts      = rangeStr.split( "-" )
+            startFrame = int( parts[0] )
+            endFrame   = int( parts[1] )
+            frameCount = abs( endFrame - startFrame ) + 1
+            currFrame  = int( self.GetRegexMatch(1) )
+            self.SetProgress( 100 * ( currFrame - startFrame ) // frameCount )
+        except ( ValueError, IndexError ):
+            pass
 
 #################################################################################
 ## This is the shell managed process for running SHELL commands.
@@ -227,3 +247,83 @@ class ShellManagedProcess( ManagedProcess ):
         # type: () -> None
         progress = float( self.GetRegexMatch(1) )
         self.deadlinePlugin.SetProgress( progress )
+
+#################################################################################
+## Managed process that runs an executable directly (no shell wrapper).
+## Enables stdout capture for progress reporting on non-shell CommandLine jobs.
+#################################################################################
+class DirectManagedProcess( ManagedProcess ):
+
+    def __init__( self, deadlinePlugin, executable, argument, directory ):
+        # type: (CommandLinePlugin, str, str, str) -> None
+        self.deadlinePlugin = deadlinePlugin
+        self.Executable = executable
+        self.Argument = argument
+        self.Directory = directory
+        self.ExitCode = -1
+
+        self.InitializeProcessCallback += self.InitializeProcess
+        self.RenderExecutableCallback += self.RenderExecutable
+        self.RenderArgumentCallback += self.RenderArgument
+        self.StartupDirectoryCallback += self.StartupDirectory
+        self.CheckExitCodeCallback += self.CheckExitCode
+
+    def Cleanup( self ):
+        # type: () -> None
+        for stdoutHandler in self.StdoutHandlers:
+            del stdoutHandler.HandleCallback
+
+        del self.InitializeProcessCallback
+        del self.RenderExecutableCallback
+        del self.RenderArgumentCallback
+        del self.StartupDirectoryCallback
+        del self.CheckExitCodeCallback
+
+    def InitializeProcess( self ):
+        # type: () -> None
+        self.PopupHandling = True
+        self.StdoutHandling = True
+        self.HideDosWindow = True
+        self.UseProcessTree = True
+        self.TerminateOnExit = True
+
+        # Generic percentage handler
+        self.AddStdoutHandlerCallback( ".*Progress: (\d+)%.*" ).HandleCallback += self.HandleProgress
+        # NotchLCProcessor: "Reading frame N" — compute % from ExtraInfo0 range
+        self.AddStdoutHandlerCallback( r".*Reading frame (\d+).*" ).HandleCallback += self.HandleNotchProgress
+
+    def RenderExecutable( self ):
+        # type: () -> str
+        return self.Executable
+
+    def RenderArgument( self ):
+        # type: () -> str
+        return self.Argument
+
+    def StartupDirectory( self ):
+        # type: () -> str
+        return self.Directory
+
+    def CheckExitCode( self, exitCode ):
+        # type: (int) -> None
+        self.ExitCode = exitCode
+
+    def HandleProgress( self ):
+        # type: () -> None
+        progress = float( self.GetRegexMatch(1) )
+        self.deadlinePlugin.SetProgress( progress )
+
+    def HandleNotchProgress( self ):
+        # type: () -> None
+        rangeStr = self.deadlinePlugin.GetJob().JobExtraInfo0
+        if not rangeStr or "-" not in rangeStr:
+            return
+        try:
+            parts      = rangeStr.split( "-" )
+            startFrame = int( parts[0] )
+            endFrame   = int( parts[1] )
+            frameCount = abs( endFrame - startFrame ) + 1
+            currFrame  = int( self.GetRegexMatch(1) )
+            self.deadlinePlugin.SetProgress( 100 * ( currFrame - startFrame ) // frameCount )
+        except ( ValueError, IndexError ):
+            pass
