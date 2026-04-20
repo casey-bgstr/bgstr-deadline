@@ -1446,6 +1446,9 @@
         // ExtraInfo0: frame range used by FFmpeg.py progress handler to compute % complete
         si.writeln("ExtraInfo0="       + d.startFrame + "-" + d.endFrame);
         si.close();
+
+        // ── PluginInfo ────────────────────────────────────────────────────────
+        var pi = File(tf + "ae_enc_plugin_" + d.rqIndex + "_" + preset.suffix + ".job");
         pi.open("w");
         pi.writeln("InputFile0="    + info.inputFile);
 
@@ -1522,6 +1525,8 @@
         var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
         si.writeln("OutputDirectory0=" + encOutDir);
         si.writeln("OutputFilename0="  + encOutFile);
+        // ExtraInfo0: frame range used by CommandLine.py progress handler to compute % complete
+        si.writeln("ExtraInfo0="       + d.startFrame + "-" + d.endFrame);
         si.close();
 
         // ── PluginInfo ────────────────────────────────────────────────────────
