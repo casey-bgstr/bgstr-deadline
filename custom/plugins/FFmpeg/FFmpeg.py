@@ -38,6 +38,9 @@ class FFmpegPlugin(DeadlinePlugin):
         self.StdoutHandling=True
         
         self.AddStdoutHandlerCallback(".*Error.*").HandleCallback += self.HandleStdoutError
+
+        # Frame-based progress: FFmpeg emits "frame=N" to stdout (zero-indexed from start of encode)
+        self.AddStdoutHandlerCallback( r"\bframe=\s*(\d+)\b" ).HandleCallback += self.HandleStdoutProgress
     
     def RenderExecutable(self):
         FFmpegExeList = self.GetConfigEntry("FFmpeg_RenderExecutable")
@@ -149,3 +152,20 @@ class FFmpegPlugin(DeadlinePlugin):
         
     def HandleStdoutError(self):
         self.FailRender( self.GetRegexMatch(0) )
+
+    def HandleStdoutProgress(self):
+        # ExtraInfo0 = "startFrame-endFrame" (written by AE Deadline Submitter)
+        # FFmpeg's frame= counter is zero-indexed from start of encode, not source frame numbers.
+        # e.g. source frames 500-1000 → FFmpeg emits frame=0 through frame=500
+        rangeStr = self.GetJob().JobExtraInfo0
+        if not rangeStr or "-" not in rangeStr:
+            return
+        try:
+            parts      = rangeStr.split("-")
+            startFrame = int(parts[0])
+            endFrame   = int(parts[1])
+            frameCount = abs(endFrame - startFrame) + 1
+            currFrame  = int(self.GetRegexMatch(1))
+            self.SetProgress( min(100, 100 * currFrame // frameCount) )
+        except (ValueError, IndexError):
+            pass
