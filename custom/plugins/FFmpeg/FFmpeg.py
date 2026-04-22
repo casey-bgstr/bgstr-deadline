@@ -36,6 +36,8 @@ class FFmpegPlugin(DeadlinePlugin):
     def InitializeProcess(self):
         self.SingleFramesOnly=False
         self.StdoutHandling=True
+        self.ProcessPriority = ProcessPriorityClass.AboveNormal
+
         
         self.AddStdoutHandlerCallback(".*Error.*").HandleCallback += self.HandleStdoutError
 
