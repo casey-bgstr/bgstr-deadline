@@ -5,6 +5,7 @@ import os
 import re
 
 from System.IO import Path
+from System.Diagnostics import ProcessPriorityClass
 from System.Text.RegularExpressions import Regex
 
 from Deadline.Scripting import RepositoryUtils, StringUtils, FileUtils
@@ -51,6 +52,7 @@ class CommandLinePlugin( DeadlinePlugin ):
 
         self.PluginType = PluginType.Advanced
         self.StdoutHandling = True
+        self.ProcessPriority = ProcessPriorityClass.High
 
         self.AddStdoutHandlerCallback( ".*Progress: (\d+)%.*" ).HandleCallback += self.HandleProgress
 
@@ -198,6 +200,7 @@ class ShellManagedProcess( ManagedProcess ):
         # Ensure child processes are killed and the parent process is terminated on exit
         self.UseProcessTree = True
         self.TerminateOnExit = True
+        self.ProcessPriority = ProcessPriorityClass.High
 
         self.ShellString = self.deadlinePlugin.GetPluginInfoEntryWithDefault( "Shell", "default" )
         self.AddStdoutHandlerCallback( ".*Progress: (\d+)%.*" ).HandleCallback += self.HandleProgress
@@ -286,6 +289,7 @@ class DirectManagedProcess( ManagedProcess ):
         self.HideDosWindow = True
         self.UseProcessTree = True
         self.TerminateOnExit = True
+        self.ProcessPriority = ProcessPriorityClass.High
 
         # Generic percentage handler
         self.AddStdoutHandlerCallback( ".*Progress: (\d+)%.*" ).HandleCallback += self.HandleProgress
