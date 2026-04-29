@@ -7,13 +7,15 @@
 //
 // Hardcoded: Rec.709 colorspace, 29.97 fps default, Optimal quality for NotchLC.
 // Alpha always on for NotchLC and ProRes4444.
-// v1.0
+// v1.4 — ExtraInfo0 progress bars for NotchLC + FFmpeg jobs in Deadline Monitor.
+//         ProRes quality mode fixed to -q:v 7 (fixed quantizer, matches AME output).
+//         ProRes encoder metadata tags for correct codec display in AE on import.
 // ──────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
 
     var SCRIPT_NAME    = "Notch Encoder";
-    var SCRIPT_VERSION = "v1.0";
+    var SCRIPT_VERSION = "v1.4";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -30,7 +32,9 @@
     var SEQ_EXTENSIONS = ["exr", "png", "tiff", "tif", "jpeg", "jpg", "bmp"];
 
     var PRORES4444_ARGS   = "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
-    var PRORES_PROXY_ARGS = "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 5 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    var PRORES4444_META   = "Apple ProRes 4444";
+    var PRORES_PROXY_ARGS = "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 7 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709";
+    var PRORES_PROXY_META = "Apple ProRes 422 Proxy";
 
     var SUBFOLDER_OPTIONS = ["None", "Per codec", "Per render item"];
 
@@ -379,7 +383,7 @@
         var fps     = fpsToDecimal(canonicalizeFps(resolveItemFps(item)));
         var outFile = buildOutputPath(item, "NotchLC", "_Notch", "mov");
         var args = "-fps " + fps
-            + " -colourspace rec709 -metacolorprofile rec709"
+            + " -metacolorprofile rec709"
             + " -quality " + NOTCH_QUALITY
             + " -alpha -benchmark"
             + " -is \"" + item.firstFrame.replace(/\\/g, "/") + "\" " + item.startFrame + " " + item.endFrame
@@ -387,16 +391,17 @@
         return { args: args, outputFile: outFile };
     }
 
-    function buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix) {
+    function buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix, metadata) {
         var fps     = canonicalizeFps(resolveItemFps(item));
         var outFile = buildOutputPath(item, codecFolder, codecSuffix, "mov");
         var srcExt   = getExtension(item.sourcePath);
         var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
         var inputFile = sourceToFfmpegPattern(item);
-        var inputArgs = "-framerate " + fps + " -start_number " + item.startFrame + gammaArg;
+        var inputArgs = "-framerate " + fps + " -start_number " + item.startFrame;
+        var metaArg = metadata ? " -metadata:s:v encoder=\"" + metadata + "\"" : "";
         return {
             inputFile: inputFile, inputArgs: inputArgs,
-            outputFile: outFile, outputArgs: "-r " + fps + " " + codecArgs
+            outputFile: outFile, outputArgs: "-r " + fps + " " + codecArgs + metaArg
         };
     }
 
@@ -706,6 +711,8 @@
         var oFile = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
         si.writeln("OutputDirectory0=" + oDir);
         si.writeln("OutputFilename0=" + oFile);
+        // ExtraInfo0: frame range used by CommandLine.py progress handler
+        si.writeln("ExtraInfo0=" + item.startFrame + "-" + item.endFrame);
         si.close();
 
         var pi = File(tf + "notch_pi_" + idx + ".job"); pi.open("w");
@@ -720,8 +727,8 @@
         return (result.indexOf("Result=Success") >= 0);
     }
 
-    function submitFfmpegJob(item, idx, codecArgs, codecFolder, codecSuffix, tag, batch, pri, tf) {
-        var info = buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix);
+    function submitFfmpegJob(item, idx, codecArgs, metadata, codecFolder, codecSuffix, tag, batch, pri, tf) {
+        var info = buildFfmpegInfo(item, codecArgs, codecFolder, codecSuffix, metadata);
         var outFwd    = info.outputFile.replace(/\\/g, "/");
         var lastSlash = outFwd.lastIndexOf("/");
         var outFname  = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
@@ -745,6 +752,8 @@
         var oFile = lastSlash >= 0 ? outFwd.substring(lastSlash + 1) : outFwd;
         si.writeln("OutputDirectory0=" + oDir);
         si.writeln("OutputFilename0=" + oFile);
+        // ExtraInfo0: frame range used by FFmpeg.py progress handler
+        si.writeln("ExtraInfo0=" + item.startFrame + "-" + item.endFrame);
         si.close();
 
         var pi = File(tf + tag + "_pi_" + idx + ".job"); pi.open("w");
@@ -820,8 +829,8 @@
         for (var i = 0; i < queueItems.length; i++) {
             var item = queueItems[i];
             if (cbNotchLC.value) { if (submitNotchJob(item, i, sharedBatch, pri, tf)) numNotch++; }
-            if (cbProRes.value)  { if (submitFfmpegJob(item, i, PRORES4444_ARGS, "ProRes4444", "_ProRes", "prores", sharedBatch, pri, tf)) numProRes++; }
-            if (cbProxy.value)   { if (submitFfmpegJob(item, i, PRORES_PROXY_ARGS, "Proxy", "_Proxy", "proxy", sharedBatch, pri, tf)) numProxy++; }
+            if (cbProRes.value)  { if (submitFfmpegJob(item, i, PRORES4444_ARGS, PRORES4444_META, "ProRes4444", "_ProRes", "prores", sharedBatch, pri, tf)) numProRes++; }
+            if (cbProxy.value)   { if (submitFfmpegJob(item, i, PRORES_PROXY_ARGS, PRORES_PROXY_META, "Proxy", "_Proxy", "proxy", sharedBatch, pri, tf)) numProxy++; }
         }
 
         var numOK  = numNotch + numProRes + numProxy;
