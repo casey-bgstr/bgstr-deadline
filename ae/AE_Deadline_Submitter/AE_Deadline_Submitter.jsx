@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -30,7 +30,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.4";
+    var SCRIPT_VERSION = "v1.5";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -531,7 +531,6 @@
         // -gamma 2.4 corrects this at the decoder level before colour conversion.
         // The lutrgb alternative contains colons which break the PluginInfo parser.
         var srcExt   = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
-        var gammaArg = (srcExt == "exr") ? " -gamma 2.4" : "";
         var fps      = canonicalizeFps(d.fps);
 
         // Append encoder metadata tag so AE and other tools read the correct codec name.
@@ -540,7 +539,7 @@
 
         return {
             inputFile:  inputFile,
-            inputArgs:  "-framerate " + fps + " -start_number " + d.startFrame + gammaArg,
+            inputArgs:  "-framerate " + fps + " -start_number " + d.startFrame,
             outputFile: outputFile,
             outputArgs: "-r " + fps + " " + (halfRes ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs + metaArg
         };
@@ -627,7 +626,7 @@
         // -colourspace rec709 sets input interpretation; -metacolorprofile rec709
         // tags the output container. Only applied for EXR sources.
         var srcExt    = cleanFwd.substring(cleanFwd.lastIndexOf(".") + 1).toLowerCase();
-        var colorArgs = (srcExt == "exr") ? " -colourspace rec709 -metacolorprofile rec709" : "";
+        var colorArgs = (srcExt == "exr") ? " -metacolorprofile rec709" : "";
 
         // Half-res: use NotchLC's native -resize flag with halved comp dimensions.
         // d.compWidth / d.compHeight are set by collectQueueItems().
