@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import absolute_import
+import re
 from System import *
 from System.Diagnostics import *
 from System.IO import *
@@ -36,7 +37,7 @@ class FFmpegPlugin(DeadlinePlugin):
     def InitializeProcess(self):
         self.SingleFramesOnly=False
         self.StdoutHandling=True
-        self.ProcessPriority = ProcessPriorityClass.Normal
+        self.ProcessPriority = ProcessPriorityClass.RealTime
 
         
         self.AddStdoutHandlerCallback(".*Error.*").HandleCallback += self.HandleStdoutError
@@ -54,11 +55,31 @@ class FFmpegPlugin(DeadlinePlugin):
         return FFmpegExe
         
     def RenderArgument(self):
+        # ── Chunk mode ──────────────────────────────────────────────────
+        # If the submitter wrote per-task chunk keys (ChunkStartFrame_N,
+        # ChunkFrameCount_N, ChunkOutputFile_N), use them to override
+        # the base InputArgs/OutputArgs/OutputFile for this task.
+        taskId = str(self.GetCurrentTaskId())
+        chunkStart  = self.GetPluginInfoEntryWithDefault("ChunkStartFrame_"  + taskId, "")
+        chunkCount  = self.GetPluginInfoEntryWithDefault("ChunkFrameCount_"  + taskId, "")
+        chunkOutput = self.GetPluginInfoEntryWithDefault("ChunkOutputFile_"  + taskId, "")
+        isChunk = (chunkStart != "" and chunkCount != "" and chunkOutput != "")
+
+        if isChunk:
+            self.LogInfo("Chunk mode: task %s  startFrame=%s  frames=%s" % (taskId, chunkStart, chunkCount))
+            self.LogInfo("Chunk output: %s" % chunkOutput)
+
         outputFile = self.GetPluginInfoEntryWithDefault( "OutputFile", "" )
+        # Chunk override: redirect output to the per-task chunk file
+        if isChunk:
+            outputFile = chunkOutput
         outputFile = RepositoryUtils.CheckPathMapping( outputFile )
         outputFile = self.ProcessPath( outputFile )
         
         outputArgs = self.GetPluginInfoEntryWithDefault( "OutputArgs", "" )
+        # Chunk override: inject -frames:v to limit encode length
+        if isChunk:
+            outputArgs = "-frames:v " + chunkCount + " " + outputArgs
         additionalArgs = self.GetPluginInfoEntryWithDefault( "AdditionalArgs", "" )
         useSameArgs = self.GetBooleanPluginInfoEntryWithDefault( "UseSameInputArgs", False )
         
@@ -112,9 +133,16 @@ class FFmpegPlugin(DeadlinePlugin):
                         inputFile = FrameUtils.SubstituteFrameNumber( inputFile, padding )
                 
                 if (useSameArgs and inputArgs0 != ""):
-                    renderArgument += "%s " % inputArgs0
+                    args = inputArgs0
+                    # Chunk override: replace -start_number with chunk's start frame
+                    if isChunk and i == 0:
+                        args = re.sub(r'-start_number\s+\d+', '-start_number ' + chunkStart, args)
+                    renderArgument += "%s " % args
                 elif (not useSameArgs and inputArgs != ""):
-                    renderArgument += "%s " % inputArgs
+                    args = inputArgs
+                    if isChunk and i == 0:
+                        args = re.sub(r'-start_number\s+\d+', '-start_number ' + chunkStart, args)
+                    renderArgument += "%s " % args
                 
                 renderArgument += "-i \"%s\" " % inputFile
         
@@ -156,9 +184,20 @@ class FFmpegPlugin(DeadlinePlugin):
         self.FailRender( self.GetRegexMatch(0) )
 
     def HandleStdoutProgress(self):
-        # ExtraInfo0 = "startFrame-endFrame" (written by AE Deadline Submitter)
+        # Chunk mode: use per-task frame count for progress calculation
+        taskId = str(self.GetCurrentTaskId())
+        chunkCount = self.GetPluginInfoEntryWithDefault("ChunkFrameCount_" + taskId, "")
+        if chunkCount:
+            try:
+                frameCount = int(chunkCount)
+                currFrame  = int(self.GetRegexMatch(1))
+                self.SetProgress( min(100, 100 * currFrame // frameCount) )
+            except (ValueError, IndexError):
+                pass
+            return
+
+        # Non-chunk mode: ExtraInfo0 = "startFrame-endFrame"
         # FFmpeg's frame= counter is zero-indexed from start of encode, not source frame numbers.
-        # e.g. source frames 500-1000 → FFmpeg emits frame=0 through frame=500
         rangeStr = self.GetJob().JobExtraInfo0
         if not rangeStr or "-" not in rangeStr:
             return
