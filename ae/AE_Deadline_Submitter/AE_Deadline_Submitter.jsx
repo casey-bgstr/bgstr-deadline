@@ -1,4 +1,4 @@
-﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -21,6 +21,10 @@
 //           Encode destination picker seeds at render output folder; × button resets to default.
 //           Deadline connection panel removed; connection is lazy (on first submit only).
 //           Auto-connect scheduleTask removed.
+// v1.6   — Fixed machine list allow/deny: browse button now syncs initMachineList
+//           (ScriptUI onChange doesn't fire on programmatic .text assignment).
+//           Submit re-reads machine list and deny-list flag from live UI controls.
+//           Deadline job info keys updated from Blacklist/Whitelist to Denylist/Allowlist.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -310,7 +314,7 @@
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
     var initComment         = getIniSetting("Comment", "");
     var initMachineList     = getIniSetting("MachineList",     "");
-    var initIsDenylist     = parseBool(getIniSetting("IsDenylist",     "false"));
+    var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
@@ -674,8 +678,8 @@
         // Machine limit set: use it directly — fastest path, no query needed
         if (initWorkerLimit > 0) return initWorkerLimit;
 
-        // Allowlist active: non-empty machine list with deny-list mode OFF
-        if (initMachineList != "" && !initIsDenylist) {
+        // Whitelist active: non-empty machine list with deny-list mode OFF
+        if (initMachineList != "" && !initIsBlacklist) {
             var machines = initMachineList.split(",");
             var count = 0;
             for (var i = 0; i < machines.length; i++) {
@@ -1320,18 +1324,13 @@
     btMachBrowse.onClick = function() {
         if (!validateDeadlineExe()) return;
         var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
-        if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
+        if (r.indexOf("Action was cancelled by user") == -1) {
+            etMachList.text = r;
+            // ScriptUI doesn't fire onChange on programmatic .text assignment
+            initMachineList = r;
+            setIniSetting("MachineList", initMachineList);
+        }
     };
-btMachBrowse.onClick = function() {
-    if (!validateDeadlineExe()) return;
-    var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
-    if (r.indexOf("Action was cancelled by user") == -1) {
-        etMachList.text = r;
-        // ScriptUI doesn't fire onChange on programmatic .text assignment
-        initMachineList = r;
-        setIniSetting("MachineList", initMachineList);
-    }
-};
     etMachList.onChange = function() {
         initMachineList = etMachList.text;
         setIniSetting("MachineList", initMachineList);
@@ -1355,11 +1354,11 @@ btMachBrowse.onClick = function() {
     };
 
     var cbDenyList = detP.add("checkbox", undefined, "Machine list is deny list");
-    cbDenyList.value   = initIsDenylist;
+    cbDenyList.value   = initIsBlacklist;
     cbDenyList.helpTip = "Treat machine list as a deny list instead of an allow list.";
     cbDenyList.onClick = function() {
-        initIsDenylist = cbDenyList.value;
-        setIniSetting("IsDenylist", toBooleanString(initIsDenylist));
+        initIsBlacklist = cbDenyList.value;
+        setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
     };
 
 
@@ -1445,7 +1444,7 @@ btMachBrowse.onClick = function() {
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+        si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
         var outFwd       = info.outputFile;
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
@@ -1526,7 +1525,7 @@ btMachBrowse.onClick = function() {
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+        si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
         // OutputDirectory0/OutputFilename0 for Explore Output in Deadline Monitor
         var outFwd       = info.outputFile.replace(/\\/g, "/");
         var lastSlashEnc = outFwd.lastIndexOf("/");
@@ -1625,9 +1624,7 @@ btMachBrowse.onClick = function() {
                 alert("Invalid frame range for: " + itemData[i].compName); return;
             }
         }
-// Re-read machine list from UI in case onChange didn't fire
-initMachineList = etMachList.text;
-initIsBlacklist = cbDenyList.value;
+
         for (var i = 0; i < itemData.length; i++) {
             if (isLocal(itemData[i].outputPath)) {
                 if (!confirm("Output path for \"" + itemData[i].compName + "\" appears to be local:\n" +
@@ -1653,6 +1650,9 @@ initIsBlacklist = cbDenyList.value;
             aeVer = aeVer.substring(0, aeVer.lastIndexOf("."));
 
         var pri    = clampValue(parseInt(etPri.text), 0, maximumPriority);
+        // Re-read machine list from UI in case onChange didn't fire
+        initMachineList = etMachList.text;
+        initIsBlacklist = cbDenyList.value;
         var numOK  = 0;
         var numEnc = 0;
 
@@ -1690,7 +1690,7 @@ initIsBlacklist = cbDenyList.value;
             si.writeln("Priority="      + pri);
             si.writeln("ConcurrentTasks=1");
             si.writeln("OnJobComplete=" + initOnJobComplete);
-            si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+            si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
             if (d.isMovie) {
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
