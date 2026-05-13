@@ -57,7 +57,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         version = self.GetFloatPluginInfoEntry( "Version" )
         
         # Set the process specific settings.
-        self.ProcessPriority = ProcessPriorityClass.Normal
+        self.ProcessPriority = ProcessPriorityClass.BelowNormal
         self.UseProcessTree = True
         self.PopupHandling = True
         self.StdoutHandling = True
@@ -617,6 +617,12 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         if self.GetBooleanPluginInfoEntryWithDefault( "FailOnWarnings", False ):
             self.FailAERender( warning + " Failing render because this job has 'Fail On Warning Messages' enabled." )
         else:
+            # Fail immediately if project has missing fonts and submitter opted in
+            if warning.find( "missing fonts" ) != -1:
+                if self.GetBooleanPluginInfoEntryWithDefault( "FailOnMissingFonts", False ):
+                    self.FailAERender( warning + " Failing render because this job has 'Fail On Missing Fonts' enabled." )
+                return
+
             if warning.find( "The name of an output module for this render item is already in use." ) != -1:
                 self.FailAERender( warning + " After Effects cannot render when the render queue contains more than one item with the same name." )
 
