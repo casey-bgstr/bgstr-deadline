@@ -25,6 +25,9 @@
 //           (ScriptUI onChange doesn't fire on programmatic .text assignment).
 //           Submit re-reads machine list and deny-list flag from live UI controls.
 //           Deadline job info keys updated from Blacklist/Whitelist to Denylist/Allowlist.
+// v1.7   — Added "Fail on missing fonts" checkbox in Settings > Error Handling.
+//           Writes FailOnMissingFonts=true to PluginInfo; AfterEffects.py checks it
+//           in HandleStdoutWarning and fails the worker immediately.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -34,7 +37,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.5";
+    var SCRIPT_VERSION = "v1.7";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -317,6 +320,7 @@
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
+    var initFailOnMissingFonts = parseBool(getIniSetting("FailOnMissingFonts", "true"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
 
     // OnJobComplete hardcoded; SeqMode always Multi Machine (use Machine Limit to constrain)
@@ -1365,12 +1369,17 @@
     // ── Errors ────────────────────────────────────────────────────────────────
 
     var errP = settingsTab.add("panel", undefined, "Errors");
-    errP.orientation   = "row";
-    errP.alignChildren = ["left", "center"];
+    errP.orientation   = "column";
+    errP.alignChildren = ["left", "top"];
     errP.margins       = [10, 10, 10, 10];
-    errP.spacing       = 14;
+    errP.spacing       = 6;
 
-    var cbMissing = errP.add("checkbox", undefined, "Ignore missing footage");
+    var errRow1 = errP.add("group");
+    errRow1.orientation   = "row";
+    errRow1.alignChildren = ["left", "center"];
+    errRow1.spacing       = 14;
+
+    var cbMissing = errRow1.add("checkbox", undefined, "Ignore missing footage");
     cbMissing.value   = initMissingFootage;
     cbMissing.helpTip = "Ignore aerender errors due to missing footage.";
     cbMissing.onClick = function() {
@@ -1378,12 +1387,20 @@
         setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
     };
 
-    var cbIgnoreFx = errP.add("checkbox", undefined, "Ignore missing effects");
+    var cbIgnoreFx = errRow1.add("checkbox", undefined, "Ignore missing effects");
     cbIgnoreFx.value   = initIgnoreMissingFx;
     cbIgnoreFx.helpTip = "Ignore aerender errors due to missing effects.";
     cbIgnoreFx.onClick = function() {
         initIgnoreMissingFx = cbIgnoreFx.value;
         setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
+    };
+
+    var cbFailFonts = errP.add("checkbox", undefined, "Fail on missing fonts");
+    cbFailFonts.value   = initFailOnMissingFonts;
+    cbFailFonts.helpTip = "Fail the worker immediately if the project has missing fonts.\nHelps identify machines with missing font installs.";
+    cbFailFonts.onClick = function() {
+        initFailOnMissingFonts = cbFailFonts.value;
+        setIniSetting("FailOnMissingFonts", toBooleanString(initFailOnMissingFonts));
     };
 
 
@@ -1731,6 +1748,7 @@
             pi.writeln("IgnoreMissingLayerDependenciesErrors=false");
             pi.writeln("IgnoreMissingEffectReferencesErrors=" + toBooleanString(initIgnoreMissingFx));
             pi.writeln("FailOnWarnings=false");
+            pi.writeln("FailOnMissingFonts=" + toBooleanString(initFailOnMissingFonts));
             pi.writeln("OverrideFailOnExistingAEProcess=false");
             pi.writeln("FailOnExistingAEProcess=false");
             if (!d.isMmr) {
