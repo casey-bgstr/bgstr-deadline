@@ -310,7 +310,7 @@
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
     var initComment         = getIniSetting("Comment", "");
     var initMachineList     = getIniSetting("MachineList",     "");
-    var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
+    var initIsDenylist     = parseBool(getIniSetting("IsDenylist",     "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
@@ -674,8 +674,8 @@
         // Machine limit set: use it directly — fastest path, no query needed
         if (initWorkerLimit > 0) return initWorkerLimit;
 
-        // Whitelist active: non-empty machine list with deny-list mode OFF
-        if (initMachineList != "" && !initIsBlacklist) {
+        // Allowlist active: non-empty machine list with deny-list mode OFF
+        if (initMachineList != "" && !initIsDenylist) {
             var machines = initMachineList.split(",");
             var count = 0;
             for (var i = 0; i < machines.length; i++) {
@@ -1322,6 +1322,16 @@
         var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
         if (r.indexOf("Action was cancelled by user") == -1) etMachList.text = r;
     };
+btMachBrowse.onClick = function() {
+    if (!validateDeadlineExe()) return;
+    var r = callDeadlineCommand('-selectmachinelist "' + etMachList.text + '"').replace(/[\r\n]/g, "");
+    if (r.indexOf("Action was cancelled by user") == -1) {
+        etMachList.text = r;
+        // ScriptUI doesn't fire onChange on programmatic .text assignment
+        initMachineList = r;
+        setIniSetting("MachineList", initMachineList);
+    }
+};
     etMachList.onChange = function() {
         initMachineList = etMachList.text;
         setIniSetting("MachineList", initMachineList);
@@ -1345,11 +1355,11 @@
     };
 
     var cbDenyList = detP.add("checkbox", undefined, "Machine list is deny list");
-    cbDenyList.value   = initIsBlacklist;
+    cbDenyList.value   = initIsDenylist;
     cbDenyList.helpTip = "Treat machine list as a deny list instead of an allow list.";
     cbDenyList.onClick = function() {
-        initIsBlacklist = cbDenyList.value;
-        setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
+        initIsDenylist = cbDenyList.value;
+        setIniSetting("IsDenylist", toBooleanString(initIsDenylist));
     };
 
 
@@ -1435,7 +1445,7 @@
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+        si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
         var outFwd       = info.outputFile;
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
@@ -1516,7 +1526,7 @@
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+        si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
         // OutputDirectory0/OutputFilename0 for Explore Output in Deadline Monitor
         var outFwd       = info.outputFile.replace(/\\/g, "/");
         var lastSlashEnc = outFwd.lastIndexOf("/");
@@ -1615,7 +1625,9 @@
                 alert("Invalid frame range for: " + itemData[i].compName); return;
             }
         }
-
+// Re-read machine list from UI in case onChange didn't fire
+initMachineList = etMachList.text;
+initIsBlacklist = cbDenyList.value;
         for (var i = 0; i < itemData.length; i++) {
             if (isLocal(itemData[i].outputPath)) {
                 if (!confirm("Output path for \"" + itemData[i].compName + "\" appears to be local:\n" +
@@ -1678,7 +1690,7 @@
             si.writeln("Priority="      + pri);
             si.writeln("ConcurrentTasks=1");
             si.writeln("OnJobComplete=" + initOnJobComplete);
-            si.writeln(initIsBlacklist ? "Blacklist=" + initMachineList : "Whitelist=" + initMachineList);
+            si.writeln(initIsDenylist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
             if (d.isMovie) {
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
