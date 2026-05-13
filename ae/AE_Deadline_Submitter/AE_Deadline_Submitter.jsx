@@ -1,4 +1,4 @@
-﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -29,7 +29,8 @@
 //           Writes FailOnMissingFonts=true to PluginInfo; AfterEffects.py checks it
 //           in HandleStdoutWarning and fails the worker immediately.
 //           AE render jobs write ExtraInfo0 with a deduplicated list of font families
-//           used in the project (AE 24.0+). Visible in Deadline Monitor job properties.
+//           and styles used in the project (AE 24.0+). Visible in Deadline Monitor
+//           job properties as "Fonts Used: Family Style, Family Style, ...".
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -39,7 +40,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.8";
+    var SCRIPT_VERSION = "v1.7";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -320,6 +321,7 @@
     var initComment         = getIniSetting("Comment", "");
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
+    var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
     var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
     var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
     var initFailOnMissingFonts = parseBool(getIniSetting("FailOnMissingFonts", "true"));
@@ -1359,12 +1361,25 @@
         setIniSetting("WorkerLimit", initWorkerLimit + "");
     };
 
-    var cbDenyList = detP.add("checkbox", undefined, "Machine list is deny list");
+    var chkRow = detP.add("group");
+    chkRow.orientation   = "row";
+    chkRow.alignChildren = ["left", "center"];
+    chkRow.spacing       = 14;
+
+    var cbDenyList = chkRow.add("checkbox", undefined, "Machine list is deny list");
     cbDenyList.value   = initIsBlacklist;
     cbDenyList.helpTip = "Treat machine list as a deny list instead of an allow list.";
     cbDenyList.onClick = function() {
         initIsBlacklist = cbDenyList.value;
         setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
+    };
+
+    var cbSuspended = chkRow.add("checkbox", undefined, "Submit as suspended");
+    cbSuspended.value   = initSubmitSuspended;
+    cbSuspended.helpTip = "Submit render jobs in a suspended state.\nManually resume them in Deadline Monitor.";
+    cbSuspended.onClick = function() {
+        initSubmitSuspended = cbSuspended.value;
+        setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
     };
 
 
@@ -1668,7 +1683,7 @@
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
             aeVer = aeVer.substring(0, aeVer.lastIndexOf("."));
 
-        // Collect deduplicated font family list for job metadata (AE 24.0+)
+        // Collect deduplicated font list for job metadata (AE 24.0+)
         var usedFontStr = "";
         try {
             var uf = app.project.usedFonts;
@@ -1677,20 +1692,21 @@
                 var names = [];
                 for (var f = 0; f < uf.length; f++) {
                     var fam = uf[f].font.familyName + " " + uf[f].font.styleName;
-                    if (!seen[fam]) { seen[favm] = true; names.push(fam); }
+                    if (!seen[fam]) { seen[fam] = true; names.push(fam); }
                 }
                 names.sort();
-                usedFontStr = "Project Fonts: " + names.join(", ");
+                usedFontStr = "Fonts Used: " + names.join(", ");
                 // ExtraInfo fields can be long but trim to be safe
                 if (usedFontStr.length > 900)
                     usedFontStr = usedFontStr.substring(0, 900) + "...";
             }
-        } catch(e) { /* AE < 24.0 — usedFonts unavailable, skip silently */ }
+        } catch(e) { /* AE < 24.0 -- usedFonts unavailable, skip silently */ }
 
         var pri    = clampValue(parseInt(etPri.text), 0, maximumPriority);
         // Re-read machine list from UI in case onChange didn't fire
         initMachineList = etMachList.text;
         initIsBlacklist = cbDenyList.value;
+        initSubmitSuspended = cbSuspended.value;
         var numOK  = 0;
         var numEnc = 0;
 
@@ -1729,6 +1745,7 @@
             si.writeln("ConcurrentTasks=1");
             si.writeln("OnJobComplete=" + initOnJobComplete);
             si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+            if (initSubmitSuspended) si.writeln("InitialStatus=Suspended");
             if (d.isMovie) {
                 si.writeln("Frames="    + d.startFrame + "-" + d.endFrame);
                 si.writeln("ChunkSize=1000000");
