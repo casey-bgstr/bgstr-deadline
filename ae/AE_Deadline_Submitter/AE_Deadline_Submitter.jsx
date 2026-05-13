@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -28,6 +28,8 @@
 // v1.7   — Added "Fail on missing fonts" checkbox in Settings > Error Handling.
 //           Writes FailOnMissingFonts=true to PluginInfo; AfterEffects.py checks it
 //           in HandleStdoutWarning and fails the worker immediately.
+//           AE render jobs write ExtraInfo0 with a deduplicated list of font families
+//           used in the project (AE 24.0+). Visible in Deadline Monitor job properties.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -37,7 +39,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.7";
+    var SCRIPT_VERSION = "v1.8";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -1666,6 +1668,25 @@
         while (aeVer.indexOf(".") != aeVer.lastIndexOf("."))
             aeVer = aeVer.substring(0, aeVer.lastIndexOf("."));
 
+        // Collect deduplicated font family list for job metadata (AE 24.0+)
+        var usedFontStr = "";
+        try {
+            var uf = app.project.usedFonts;
+            if (uf && uf.length) {
+                var seen = {};
+                var names = [];
+                for (var f = 0; f < uf.length; f++) {
+                    var fam = uf[f].font.familyName + " " + uf[f].font.styleName;
+                    if (!seen[fam]) { seen[favm] = true; names.push(fam); }
+                }
+                names.sort();
+                usedFontStr = "Project Fonts: " + names.join(", ");
+                // ExtraInfo fields can be long but trim to be safe
+                if (usedFontStr.length > 900)
+                    usedFontStr = usedFontStr.substring(0, 900) + "...";
+            }
+        } catch(e) { /* AE < 24.0 — usedFonts unavailable, skip silently */ }
+
         var pri    = clampValue(parseInt(etPri.text), 0, maximumPriority);
         // Re-read machine list from UI in case onChange didn't fire
         initMachineList = etMachList.text;
@@ -1722,6 +1743,8 @@
 
             for (var j = 1; j <= rq.numOutputModules; j++)
                 si.writeln("OutputFilename" + (j - 1) + "=" + cleanOutputPath(rq.outputModule(j).file.fsName));
+            if (usedFontStr)
+                si.writeln("ExtraInfo0=" + usedFontStr);
             si.close();
 
             // ── PluginInfo ─────────────────────────────────────────────────
