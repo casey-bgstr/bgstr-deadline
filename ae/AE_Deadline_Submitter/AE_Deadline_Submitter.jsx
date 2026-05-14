@@ -1,4 +1,4 @@
-// ── AE Deadline Submitter ─────────────────────────────────────────────────────
+﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
 // by default; movie outputs render single-machine. Stock Deadline AfterEffects
@@ -34,6 +34,12 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
+    // If launched via bootstrap loader, pick up the panel context
+    if (thisObj === undefined || !(thisObj instanceof Panel)) {
+        if ($.global.__deadlineSubmitterPanel instanceof Panel) {
+            thisObj = $.global.__deadlineSubmitterPanel;
+        }
+    }
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
@@ -322,9 +328,9 @@
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
-    var initMissingFootage  = parseBool(getIniSetting("MissingFootage",  "false"));
-    var initIgnoreMissingFx = parseBool(getIniSetting("IgnoreMissingFx", "false"));
-    var initFailOnMissingFonts = parseBool(getIniSetting("FailOnMissingFonts", "true"));
+    var initFailFootage = parseBool(getIniSetting("FailOnMissingFootage", "true"));
+    var initFailEffects = parseBool(getIniSetting("FailOnMissingEffects", "true"));
+    var initFailFonts   = parseBool(getIniSetting("FailOnMissingFonts",   "true"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
 
     // OnJobComplete hardcoded; SeqMode always Multi Machine (use Machine Limit to constrain)
@@ -1383,41 +1389,36 @@
     };
 
 
-    // ── Errors ────────────────────────────────────────────────────────────────
+    // ── Fail on Missing ──────────────────────────────────────────────────────
 
-    var errP = settingsTab.add("panel", undefined, "Errors");
-    errP.orientation   = "column";
-    errP.alignChildren = ["left", "top"];
-    errP.margins       = [10, 10, 10, 10];
-    errP.spacing       = 6;
+    var failP = settingsTab.add("panel", undefined, "Fail on Missing");
+    failP.orientation   = "row";
+    failP.alignChildren = ["left", "top"];
+    failP.margins       = 10;
+    failP.spacing       = 40;
 
-    var errRow1 = errP.add("group");
-    errRow1.orientation   = "row";
-    errRow1.alignChildren = ["left", "center"];
-    errRow1.spacing       = 14;
-
-    var cbMissing = errRow1.add("checkbox", undefined, "Ignore missing footage");
-    cbMissing.value   = initMissingFootage;
-    cbMissing.helpTip = "Ignore aerender errors due to missing footage.";
-    cbMissing.onClick = function() {
-        initMissingFootage = cbMissing.value;
-        setIniSetting("MissingFootage", toBooleanString(initMissingFootage));
+    var cbFailFootage = failP.add("checkbox", undefined, "Footage");
+    cbFailFootage.value   = initFailFootage;
+    cbFailFootage.helpTip = "Automatically fail render if project has missing footage.";
+    cbFailFootage.onClick = function() {
+        initFailFootage = cbFailFootage.value;
+        setIniSetting("FailOnMissingFootage", toBooleanString(initFailFootage));
     };
 
-    var cbIgnoreFx = errRow1.add("checkbox", undefined, "Ignore missing effects");
-    cbIgnoreFx.value   = initIgnoreMissingFx;
-    cbIgnoreFx.helpTip = "Ignore aerender errors due to missing effects.";
-    cbIgnoreFx.onClick = function() {
-        initIgnoreMissingFx = cbIgnoreFx.value;
-        setIniSetting("IgnoreMissingFx", toBooleanString(initIgnoreMissingFx));
+    var cbFailEffects = failP.add("checkbox", undefined, "Effects");
+    cbFailEffects.value   = initFailEffects;
+    cbFailEffects.helpTip = "Automatically fail render if project has missing 3rd-party effects.";
+    cbFailEffects.onClick = function() {
+        initFailEffects = cbFailEffects.value;
+        setIniSetting("FailOnMissingEffects", toBooleanString(initFailEffects));
     };
 
-    var cbFailFonts = errP.add("checkbox", undefined, "Fail on missing fonts");
-    cbFailFonts.value   = initFailOnMissingFonts;
-    cbFailFonts.helpTip = "Fail the worker immediately if the project has missing fonts.\nHelps identify machines with missing font installs.";
+    var cbFailFonts = failP.add("checkbox", undefined, "Fonts");
+    cbFailFonts.value   = initFailFonts;
+    cbFailFonts.helpTip = "Automatically fail render if worker is missing fonts.";
     cbFailFonts.onClick = function() {
-        initFailOnMissingFonts = cbFailFonts.value;
-        setIniSetting("FailOnMissingFonts", toBooleanString(initFailOnMissingFonts));
+        initFailFonts = cbFailFonts.value;
+        setIniSetting("FailOnMissingFonts", toBooleanString(initFailFonts));
     };
 
 
@@ -1672,11 +1673,8 @@
         var pname = replaceAll(app.project.file.name, "%20", " ").replace(/\.aepx?$/i, "");
         var jobPrefix = trim(jobNameEdit.text) || pname;
         var now   = new Date();
-        var stamp = now.getFullYear() + "-"
-            + ("0" + (now.getMonth() + 1)).slice(-2) + "-"
-            + ("0" + now.getDate()).slice(-2) + " "
-            + ("0" + now.getHours()).slice(-2) + ":"
-            + ("0" + now.getMinutes()).slice(-2);
+        var stamp = ("0" + now.getHours()).slice(-2) + ":"
+                        + ("0" + now.getMinutes()).slice(-2);
         var sharedBatch = jobPrefix + " (" + stamp + ")";
 
         var aeVer = app.version.substring(0, app.version.indexOf("x"));
@@ -1781,14 +1779,14 @@
             pi.writeln("SubmittedFromVersion=" + app.version);
             pi.writeln("MultiProcess=false");
             if (parseInt(aeVer) > 8)
-                pi.writeln("ContinueOnMissingFootage=" + toBooleanString(initMissingFootage));
+                pi.writeln("ContinueOnMissingFootage=" + toBooleanString(!initFailFootage));
             pi.writeln("MemoryManagement=false");
             pi.writeln("ImageCachePercentage=100");
             pi.writeln("MaxMemoryPercentage=100");
             pi.writeln("IgnoreMissingLayerDependenciesErrors=false");
-            pi.writeln("IgnoreMissingEffectReferencesErrors=" + toBooleanString(initIgnoreMissingFx));
+            pi.writeln("IgnoreMissingEffectReferencesErrors=" + toBooleanString(!initFailEffects));
             pi.writeln("FailOnWarnings=false");
-            pi.writeln("FailOnMissingFonts=" + toBooleanString(initFailOnMissingFonts));
+            pi.writeln("FailOnMissingFonts=" + toBooleanString(initFailFonts));
             pi.writeln("OverrideFailOnExistingAEProcess=false");
             pi.writeln("FailOnExistingAEProcess=false");
             if (!d.isMmr) {
