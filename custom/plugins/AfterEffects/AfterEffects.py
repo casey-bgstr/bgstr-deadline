@@ -124,6 +124,11 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         
         #This code is left undeleted because the new progress update is untested in versions prior to 13, so the code remains to ensure old versions don't change behaviour unexpectedly.
         if version >= 13:
+            # BGSTR: Parenthetical frame number handler for Multi-Machine progress.
+            # aerender emits "(N)" on every PROGRESS line -- this is the absolute frame index
+            # and is the only reliable progress signal in MMR mode (no Start:/End: lines emitted).
+            self.AddStdoutHandlerCallback( r"PROGRESS:.*\((\d+)\)\s*:" ).HandleCallback += self.HandleParenthesisFrameProgress
+            
             # These stdout handlers watch for timecode-based progress.
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ Start: (\d+[:;]\d+[:;]\d+[:;]\d+).*" ).HandleCallback += self.HandleProgressTimecodeStart
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ End: (\d+[:;]\d+[:;]\d+[:;]\d+).*" ).HandleCallback += self.HandleProgressTimecodeEnd
@@ -538,6 +543,31 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         
         return time
         
+    def HandleParenthesisFrameProgress( self ):
+        """BGSTR: Parse the (N) absolute frame index from any PROGRESS line.
+        In Multi-Machine mode, use MultiMachineStartFrame/EndFrame for the range.
+        In normal mode, fall through -- the timecode/frame handlers will handle it."""
+        if not self.MultiMachine:
+            return
+        
+        currentFrame = int( self.GetRegexMatch(1) )
+        startFrame = self.MultiMachineStartFrame
+        endFrame = self.MultiMachineEndFrame
+        
+        if startFrame == -1 or endFrame == -1:
+            return
+        
+        totalFrames = endFrame - startFrame + 1
+        if totalFrames <= 0:
+            return
+        
+        # currentFrame is 0-based absolute from comp start (matches AE's frame index)
+        framesRendered = currentFrame - startFrame + 1
+        progress = min( 100.0, max( 0.0, (float(framesRendered) / totalFrames) * 100.0 ) )
+        
+        self.SetProgress( progress )
+        self.SetStatusMessage( "Rendering frame %d of %d" % ( currentFrame, endFrame ) )
+
     def HandleStdoutTimecodeProgress( self ):
         currentTime = self.ParseTimeFromMatch()
         
@@ -617,12 +647,6 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         if self.GetBooleanPluginInfoEntryWithDefault( "FailOnWarnings", False ):
             self.FailAERender( warning + " Failing render because this job has 'Fail On Warning Messages' enabled." )
         else:
-            # Fail immediately if project has missing fonts and submitter opted in
-            if warning.find( "missing fonts" ) != -1:
-                if self.GetBooleanPluginInfoEntryWithDefault( "FailOnMissingFonts", False ):
-                    self.FailAERender( warning + " Failing render because this job has 'Fail On Missing Fonts' enabled." )
-                return
-
             if warning.find( "The name of an output module for this render item is already in use." ) != -1:
                 self.FailAERender( warning + " After Effects cannot render when the render queue contains more than one item with the same name." )
 
