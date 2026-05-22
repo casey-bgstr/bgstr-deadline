@@ -544,13 +544,13 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         return time
         
     def HandleParenthesisFrameProgress( self ):
-        """BGSTR: Parse the (N) absolute frame index from any PROGRESS line.
+        """BGSTR: Parse the (N) render count from any PROGRESS line.
         In Multi-Machine mode, use MultiMachineStartFrame/EndFrame for the range.
         In normal mode, fall through -- the timecode/frame handlers will handle it."""
         if not self.MultiMachine:
             return
         
-        currentFrame = int( self.GetRegexMatch(1) )
+        renderCount = int( self.GetRegexMatch(1) )
         startFrame = self.MultiMachineStartFrame
         endFrame = self.MultiMachineEndFrame
         
@@ -561,12 +561,12 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         if totalFrames <= 0:
             return
         
-        # currentFrame is 0-based absolute from comp start (matches AE's frame index)
-        framesRendered = currentFrame - startFrame + 1
-        progress = min( 100.0, max( 0.0, (float(framesRendered) / totalFrames) * 100.0 ) )
+        # Parenthetical number is a 1-based render count, not an absolute frame index.
+        # Use it directly as frames-rendered.
+        progress = min( 100.0, max( 0.0, (float(renderCount) / totalFrames) * 100.0 ) )
         
         self.SetProgress( progress )
-        self.SetStatusMessage( "Rendering frame %d of %d" % ( currentFrame, endFrame ) )
+        self.SetStatusMessage( "Rendering frame %d of %d" % ( renderCount, totalFrames ) )
 
     def HandleStdoutTimecodeProgress( self ):
         currentTime = self.ParseTimeFromMatch()
