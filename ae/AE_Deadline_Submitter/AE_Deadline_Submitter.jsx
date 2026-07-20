@@ -53,7 +53,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.8";
+    var SCRIPT_VERSION = "v1.94";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -61,7 +61,7 @@
     var reloadBusy     = false;  // double-click guard for submit
 
     var poolList = [];
-    var DEFAULT_TASK_COUNT = 5;  // fallback when pool query fails
+    var DEFAULT_TASK_COUNT = 10;  // fallback when pool query fails
 
 
     // ── Utilities ─────────────────────────────────────────────────────────────
@@ -363,7 +363,7 @@
             setIniSetting(p + "Preset",        sl.preset);
             setIniSetting(p + "Half",          toBooleanString(sl.half));
             setIniSetting(p + "OutputPath",    sl.outputPath);
-            setIniSetting(p + "AppendSuffix",  toBooleanString(sl.appendSuffix));
+            setIniSetting(p + "CustomSuffix",  sl.customSuffix);
             setIniSetting(p + "Audio",         toBooleanString(sl.audio));
         }
     }
@@ -396,7 +396,7 @@
             preset:        "ProRes422HQ",
             half:          false,
             outputPath:    "",
-            appendSuffix:  false,
+            customSuffix:  "",
             audio:         true
         };
     }
@@ -407,7 +407,7 @@
             preset:        src.preset,
             half:          src.half,
             outputPath:    src.outputPath,
-            appendSuffix:  src.appendSuffix,
+            customSuffix:  src.customSuffix,
             audio:         src.audio
         };
     }
@@ -424,7 +424,7 @@
                     preset:        getIniSetting(p + "Preset",                  "ProRes422HQ"),
                     half:          parseBool(getIniSetting(p + "Half",          "false")),
                     outputPath:    getIniSetting(p + "OutputPath",              ""),
-                    appendSuffix:  parseBool(getIniSetting(p + "AppendSuffix",  "false")),
+                    customSuffix:  getIniSetting(p + "CustomSuffix",  ""),
                     audio:         parseBool(getIniSetting(p + "Audio",         "true"))
                 });
             }
@@ -438,7 +438,7 @@
                 preset:        getIniSetting("EncodePreset",                  "ProRes422HQ"),
                 half:          parseBool(getIniSetting("EncodeHalf",          "false")),
                 outputPath:    getIniSetting("EncodeOutputPath",              ""),
-                appendSuffix:  false,
+                customSuffix:  "",
                 audio:         parseBool(getIniSetting("EncodeAudio",         "true"))
             }];
         }
@@ -504,7 +504,7 @@
             label:     "NotchLC",
             engine:    "notchlc",
             ext:       "mov",
-            quality:   700,
+            quality:   800,
             suffix:    "_Notch"
         }
     ];
@@ -550,7 +550,7 @@
         return (Math.round(f * 1000) / 1000) + "";
     }
 
-    function buildFfmpegPluginInfo(d, preset, halfRes, outputDir, codecSuffix) {
+    function buildFfmpegPluginInfo(d, preset, halfRes, outputDir, customSuffix) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
 
@@ -572,7 +572,7 @@
         }
 
         // Append codec suffix to prevent overwrites between encode slots
-        if (codecSuffix) baseName += preset.suffix;
+        if (customSuffix) baseName += customSuffix;
 
         var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
         var defaultDir = (function() {
@@ -641,7 +641,7 @@
 
     // Builds the NotchLC output path: strip bracket block, swap extension,
     // apply custom output dir and codec suffix if set.
-    function buildNotchLCOutputPath(d, preset, outputDir, codecSuffix) {
+    function buildNotchLCOutputPath(d, preset, outputDir, customSuffix) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
 
@@ -659,7 +659,7 @@
         }
 
         // Append codec suffix to prevent overwrites between encode slots
-        if (codecSuffix) baseName += preset.suffix;
+        if (customSuffix) baseName += customSuffix;
 
         var seqFolder  = lastSlash >= 0 ? cleanFwd.substring(0, lastSlash) : ".";
         var defaultDir = (function() {
@@ -679,11 +679,11 @@
     // FPS is always inherited from the comp via d.fps — never hardcoded.
     // halfRes uses NotchLC's native -resize flag (requires comp dimensions from d).
     // Audio: NotchLC has no audio muxing — audio slot setting is silently ignored.
-    function buildNotchLCArgs(d, preset, outputDir, codecSuffix, halfRes) {
+    function buildNotchLCArgs(d, preset, outputDir, customSuffix, halfRes) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
         var fps       = fpsToDecimal(canonicalizeFps(d.fps));
-        var outFile   = buildNotchLCOutputPath(d, preset, outputDir, codecSuffix);
+        var outFile   = buildNotchLCOutputPath(d, preset, outputDir, customSuffix);
 
         // Always -alpha: harmless on opaque sources, automatically captures RGBA.
         //
@@ -939,7 +939,7 @@ var nameRow = makeRow(jobP);
     var stJobLabel = addLabel(nameRow, "Job Name");
     stJobLabel.helpTip = "Click to refresh from current project name.";
     var projDisplay = (app.project && app.project.file)
-        ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "Untitled";
+        ? replaceAll(app.project.file.name, "%20", " ").replace(/\.aep$/i, "") : "";
     var jobNameEdit = nameRow.add("edittext", undefined, projDisplay);
     jobNameEdit.alignment          = ["fill", "center"];
     jobNameEdit.helpTip   = "Job name  - defaults to the project filename.";
@@ -988,10 +988,9 @@ var nameRow = makeRow(jobP);
 
     function slotSummary(sl) {
         var preset = getPresetByLabel(sl.preset);
-        if (preset.engine == "notchlc") return sl.preset;
-        var res = sl.half ? "Half" : "Full";
-        var aud = sl.audio ? "Audio On" : "Audio Off";
-        return sl.preset + " \u00b7 " + res + " \u00b7 " + aud;
+        if (preset.engine == "notchlc") return sl.customSuffix ? (sl.preset + " \u00b7 " + sl.customSuffix) : sl.preset;
+        var base = sl.preset + " \u00b7 " + (sl.audio ? "Audio On" : "Audio Off");
+        return sl.customSuffix ? (base + " \u00b7 " + sl.customSuffix) : base;
     }
 
     // ── Build pooled rows ────────────────────────────────────────────────────
@@ -1148,7 +1147,7 @@ var nameRow = makeRow(jobP);
         var ET_W  = 305;  // destination edittext: COL_W minus panel margins (10) minus browse btn (30) minus spacing (6) minus borders (~4)
         var BTN_W = 70;   // all three bottom buttons
 
-        // ── Codec + Resolution (side by side, equal width) ─────────────────────
+        // ── Codec + Suffix (side by side, equal width) ─────────────────────
         var videoGrp = dlg.add("group");
         videoGrp.orientation          = "row";
         videoGrp.alignChildren        = ["left", "top"];
@@ -1171,16 +1170,15 @@ var nameRow = makeRow(jobP);
             if (dlgDdCodec.items[i].text == slot.preset) { dlgDdCodec.selection = i; break; }
         }
 
-        var resPnl = videoGrp.add("panel", undefined, "Resolution");
-        resPnl.orientation            = "column";
-        resPnl.alignChildren          = ["fill", "top"];
-        resPnl.margins                = 10;
-        resPnl.spacing                = 6;
-        resPnl.preferredSize.width    = DD_W;
-        var dlgDdRes = resPnl.add("dropdownlist", undefined, ["Full", "Half"]);
-        dlgDdRes.preferredSize.width  = DD_W;
-        dlgDdRes.selection = slot.half ? 1 : 0;
-        dlgDdRes.helpTip   = "Full - match source. \nHalf - shrink resolution 50%";
+        var sufPnl = videoGrp.add("panel", undefined, "Add Suffix");
+        sufPnl.orientation            = "column";
+        sufPnl.alignChildren          = ["fill", "top"];
+        sufPnl.margins                = 10;
+        sufPnl.spacing                = 6;
+        sufPnl.preferredSize.width    = DD_W;
+        var dlgEtSuffix = sufPnl.add("edittext", undefined, slot.customSuffix || "");
+        dlgEtSuffix.preferredSize.width  = DD_W;
+        dlgEtSuffix.helpTip   = "Custom text appended to the output filename before the extension\n(e.g. _v02, _client). Include your own leading underscore.\nLeave empty for no suffix.";
 
         // ── Destination ────────────────────────────────────────────────────────
         var destPnl = dlg.add("panel", undefined, "Destination");
@@ -1233,13 +1231,6 @@ var nameRow = makeRow(jobP);
         dlgCbAudio.helpTip = "Auto-detect audio layers in each comp and mux into the encoded output.\n"
                            + "Uses the topmost enabled audio layer. Precomped audio is ignored.";
 
-        // ── Append suffix ───────────────────────────────────────────────────────
-        var dlgCbSuffix = cbGrp.add("checkbox", undefined, "Append codec name to filename");
-        dlgCbSuffix.value   = slot.appendSuffix;
-        dlgCbSuffix.helpTip = "Append the codec suffix to the output filename.\n"
-                            + "Prevents overwrites when multiple encode passes\n"
-                            + "target the same folder (e.g. _prores422hq, _h264).";
-
         // ── Divider ────────────────────────────────────────────────────────────
         var divider = dlg.add("panel");
         divider.preferredSize.width = COL_W;
@@ -1264,17 +1255,16 @@ var nameRow = makeRow(jobP);
         dlgBtnReset.onClick = function() {
             dlgEtDest.text          = "";
             dlgDdCodec.selection    = 0;
-            dlgDdRes.selection      = 0;
+            dlgEtSuffix.text        = "";
             dlgCbAudio.value        = true;
-            dlgCbSuffix.value       = false;
         };
 
         dlgBtnSave.onClick = function() {
             slot.preset        = dlgDdCodec.selection ? dlgDdCodec.selection.text : slot.preset;
-            slot.half          = (dlgDdRes.selection && dlgDdRes.selection.index == 1);
+            slot.half          = false;  // resolution control removed; always full res
             slot.outputPath    = trim(dlgEtDest.text);
             slot.audio         = dlgCbAudio.value;
-            slot.appendSuffix  = dlgCbSuffix.value;
+            slot.customSuffix  = trim(dlgEtSuffix.text);
             saveEncodeSettings();
             dlg.close(1);
         };
@@ -1497,7 +1487,7 @@ var nameRow = makeRow(jobP);
     function submitEncodeJob(jobIds, d, slot, audioPath, batchName, pri) {
         var preset    = getPresetByLabel(slot.preset);
         var outputDir = (slot.outputPath != "") ? slot.outputPath : "";
-        var info      = buildFfmpegPluginInfo(d, preset, slot.half, outputDir, slot.appendSuffix);
+        var info      = buildFfmpegPluginInfo(d, preset, slot.half, outputDir, slot.customSuffix);
         var tf        = getTempFolder();
 
         // For movie inputs, audio is already baked into the rendered .mov by AE's
@@ -1586,7 +1576,7 @@ var nameRow = makeRow(jobP);
     function submitNotchLCJob(jobIds, d, slot, batchName, pri) {
         var preset    = getPresetByLabel(slot.preset);
         var outputDir = (slot.outputPath != "") ? slot.outputPath : "";
-        var info      = buildNotchLCArgs(d, preset, outputDir, slot.appendSuffix, slot.half);
+        var info      = buildNotchLCArgs(d, preset, outputDir, slot.customSuffix, slot.half);
         var tf        = getTempFolder();
 
         var encJobName = outputBaseName(d.outputPath) + " - " + preset.label
