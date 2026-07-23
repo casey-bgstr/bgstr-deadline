@@ -450,6 +450,7 @@
 
     // Pool is hardcoded
     var POOL = "ae";
+    var FFMPEG_POOL = "ffmpeg";
     var NOTCH_POOL = "notch";  // NotchLC encode jobs target the notch pool (Windows + GPU + Notch license)
 
     // NotchLC exe — Windows-only, hardcoded install path
@@ -1509,7 +1510,7 @@ var nameRow = makeRow(jobP);
         si.writeln("BatchName="       + batchName);
         si.writeln("Comment="         + initComment);
         si.writeln("Group=none");
-        si.writeln("Pool="            + POOL);
+        si.writeln("Pool="            + FFMPEG_POOL);
         si.writeln("Priority="        + pri);
         si.writeln("Frames=0");
         si.writeln("ChunkSize=1");
