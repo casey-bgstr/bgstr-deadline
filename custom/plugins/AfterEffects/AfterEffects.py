@@ -124,17 +124,17 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         
         #This code is left undeleted because the new progress update is untested in versions prior to 13, so the code remains to ensure old versions don't change behaviour unexpectedly.
         if version >= 13:
-            # BGSTR: Parenthetical frame number handler for Multi-Machine progress.
-            # aerender emits "(N)" on every PROGRESS line -- this is the absolute frame index
-            # and is the only reliable progress signal in MMR mode (no Start:/End: lines emitted).
+            # BGSTR: Parenthetical handler — universal progress driver for both MMR and non-MMR.
+            # Registered FIRST so it matches render/skip lines before stock per-frame handlers.
+            # Uses the (N) render count which is 1-based sequential in all modes.
             self.AddStdoutHandlerCallback( r"PROGRESS:.*\((\d+)\)\s*:" ).HandleCallback += self.HandleParenthesisFrameProgress
             
-            # These stdout handlers watch for timecode-based progress.
+            # Stock Start:/End: header handlers still needed — parenthetical regex does not
+            # match header lines (no parentheses), so these fire normally and set FramesStartTime/
+            # FramesEndTime for any other code that reads them.
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ Start: (\d+[:;]\d+[:;]\d+[:;]\d+).*" ).HandleCallback += self.HandleProgressTimecodeStart
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ End: (\d+[:;]\d+[:;]\d+[:;]\d+).*" ).HandleCallback += self.HandleProgressTimecodeEnd
             self.AddStdoutHandlerCallback( "PROGRESS:.*(\d+[:;]\d+[:;]\d+[:;]\d+).*" ).HandleCallback += self.HandleStdoutTimecodeProgress
-            
-            # These stdout handlers watch for frame-based progress.
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ Start: (\d+)[^:;]*" ).HandleCallback += self.HandleProgressFrameStart
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ End: (\d+)[^:;]*" ).HandleCallback += self.HandleProgressFrameEnd
             self.AddStdoutHandlerCallback( "PROGRESS:\s+ (\d+)[^:;]*" ).HandleCallback += self.HandleStdoutFrameProgress
@@ -544,25 +544,24 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         return time
         
     def HandleParenthesisFrameProgress( self ):
-        """BGSTR: Parse the (N) render count from any PROGRESS line.
-        In Multi-Machine mode, use MultiMachineStartFrame/EndFrame for the range.
-        In normal mode, fall through -- the timecode/frame handlers will handle it."""
-        if not self.MultiMachine:
-            return
-        
+        """BGSTR: Universal progress driver using the (N) render count from aerender stdout.
+        The parenthetical number is a 1-based sequential count of frames processed
+        (rendered or skipped), making it reliable in both MMR and non-MMR modes."""
         renderCount = int( self.GetRegexMatch(1) )
-        startFrame = self.MultiMachineStartFrame
-        endFrame = self.MultiMachineEndFrame
         
-        if startFrame == -1 or endFrame == -1:
-            return
+        if self.MultiMachine:
+            startFrame = self.MultiMachineStartFrame
+            endFrame = self.MultiMachineEndFrame
+            if startFrame == -1 or endFrame == -1:
+                return
+        else:
+            startFrame = self.GetStartFrame()
+            endFrame = self.GetEndFrame()
         
         totalFrames = endFrame - startFrame + 1
         if totalFrames <= 0:
             return
         
-        # Parenthetical number is a 1-based render count, not an absolute frame index.
-        # Use it directly as frames-rendered.
         progress = min( 100.0, max( 0.0, (float(renderCount) / totalFrames) * 100.0 ) )
         
         self.SetProgress( progress )
