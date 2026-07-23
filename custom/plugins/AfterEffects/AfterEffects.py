@@ -107,6 +107,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         self.AddStdoutHandlerCallback( "INFO:This project contains .*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( "This project contains a reference to a missing effect.*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( ".*Unable to obtain a license.*" ).HandleCallback += self.HandleStdoutError
+        self.AddStdoutHandlerCallback( ".*License needs activation.*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( "unexpected failure during application startup" ).HandleCallback += self.HandleStdoutError
         self.AddStdoutHandlerCallback( "Invalid Serial Number" ).HandleCallback += self.HandleStdoutError
         self.AddStdoutHandlerCallback( ".*Error:.*" ).HandleCallback += self.HandleStdoutError
