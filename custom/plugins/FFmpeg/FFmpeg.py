@@ -37,7 +37,7 @@ class FFmpegPlugin(DeadlinePlugin):
     def InitializeProcess(self):
         self.SingleFramesOnly=False
         self.StdoutHandling=True
-        self.ProcessPriority = ProcessPriorityClass.RealTime
+        self.ProcessPriority = ProcessPriorityClass.Normal
 
         
         self.AddStdoutHandlerCallback(".*Error.*").HandleCallback += self.HandleStdoutError
@@ -55,11 +55,14 @@ class FFmpegPlugin(DeadlinePlugin):
         return FFmpegExe
         
     def RenderArgument(self):
-        # ── Chunk mode ──────────────────────────────────────────────────
-        # If the submitter wrote per-task chunk keys (ChunkStartFrame_N,
-        # ChunkFrameCount_N, ChunkOutputFile_N), use them to override
-        # the base InputArgs/OutputArgs/OutputFile for this task.
+        # ── Concat task ─────────────────────────────────────────────────
+        concatTaskStr = self.GetPluginInfoEntryWithDefault("ConcatTask", "")
         taskId = str(self.GetCurrentTaskId())
+
+        if concatTaskStr != "" and taskId == concatTaskStr:
+            return self.BuildConcatArgument()
+
+        # ── Chunk mode ──────────────────────────────────────────────────
         chunkStart  = self.GetPluginInfoEntryWithDefault("ChunkStartFrame_"  + taskId, "")
         chunkCount  = self.GetPluginInfoEntryWithDefault("ChunkFrameCount_"  + taskId, "")
         chunkOutput = self.GetPluginInfoEntryWithDefault("ChunkOutputFile_"  + taskId, "")
@@ -70,14 +73,12 @@ class FFmpegPlugin(DeadlinePlugin):
             self.LogInfo("Chunk output: %s" % chunkOutput)
 
         outputFile = self.GetPluginInfoEntryWithDefault( "OutputFile", "" )
-        # Chunk override: redirect output to the per-task chunk file
         if isChunk:
             outputFile = chunkOutput
         outputFile = RepositoryUtils.CheckPathMapping( outputFile )
         outputFile = self.ProcessPath( outputFile )
         
         outputArgs = self.GetPluginInfoEntryWithDefault( "OutputArgs", "" )
-        # Chunk override: inject -frames:v to limit encode length
         if isChunk:
             outputArgs = "-frames:v " + chunkCount + " " + outputArgs
         additionalArgs = self.GetPluginInfoEntryWithDefault( "AdditionalArgs", "" )
@@ -117,7 +118,6 @@ class FFmpegPlugin(DeadlinePlugin):
                 inputFile = RepositoryUtils.CheckPathMapping( inputFile )
                 inputFile = self.ProcessPath( inputFile )
                 
-                # img-%03d
                 if replacePadding:
                     currPadding = FrameUtils.GetFrameStringFromFilename( inputFile )
                     paddingSize = len( currPadding )
@@ -134,7 +134,6 @@ class FFmpegPlugin(DeadlinePlugin):
                 
                 if (useSameArgs and inputArgs0 != ""):
                     args = inputArgs0
-                    # Chunk override: replace -start_number with chunk's start frame
                     if isChunk and i == 0:
                         args = re.sub(r'-start_number\s+\d+', '-start_number ' + chunkStart, args)
                     renderArgument += "%s " % args
@@ -164,7 +163,21 @@ class FFmpegPlugin(DeadlinePlugin):
             renderArgument += " -spre \"%s\"" % subtitlePreset
                 
         return renderArgument
-        
+
+    def BuildConcatArgument(self):
+        """Build FFmpeg concat demuxer arguments. List file written by PreRenderTasks."""
+        outputFile = self.GetPluginInfoEntryWithDefault("OutputFile", "")
+        outputFile = RepositoryUtils.CheckPathMapping(outputFile)
+        outputFile = self.ProcessPath(outputFile)
+
+        if not outputFile:
+            self.FailRender("OutputFile not specified for concat task.")
+
+        concatListFile = Path.ChangeExtension(outputFile, ".concat.txt")
+
+        self.LogInfo("Concat mode: list=%s  output=%s" % (concatListFile, outputFile))
+        return '-f concat -safe 0 -i "%s" -c copy -y "%s"' % (concatListFile, outputFile)
+
     def ProcessPath( self, filepath ):
         if SystemUtils.IsRunningOnWindows():
             filepath = filepath.replace("/","\\")
@@ -175,16 +188,98 @@ class FFmpegPlugin(DeadlinePlugin):
         return filepath
         
     def PreRenderTasks(self):
-        self.LogInfo( "FFmpeg job starting..." ) 
+        self.LogInfo( "FFmpeg job starting..." )
+
+        concatTaskStr = self.GetPluginInfoEntryWithDefault("ConcatTask", "")
+        taskId = str(self.GetCurrentTaskId())
+
+        # ── Chunk task: ensure _temp/ directory exists ──────────────────
+        if concatTaskStr == "" or taskId != concatTaskStr:
+            chunkOutput = self.GetPluginInfoEntryWithDefault("ChunkOutputFile_" + taskId, "")
+            if chunkOutput:
+                chunkOutput = RepositoryUtils.CheckPathMapping(chunkOutput)
+                chunkOutput = self.ProcessPath(chunkOutput)
+                outDir = Path.GetDirectoryName(chunkOutput)
+                if outDir and not Directory.Exists(outDir):
+                    self.LogInfo("Creating output directory: %s" % outDir)
+                    Directory.CreateDirectory(outDir)
+
+        # ── Concat task: check chunks are done, fail-requeue if not ────
+        if concatTaskStr != "" and taskId == concatTaskStr:
+            chunkCount = int(self.GetPluginInfoEntryWithDefault("ConcatChunkCount", "0"))
+            if chunkCount == 0:
+                self.FailRender("ConcatChunkCount not set for concat task.")
+
+            # Count completed chunk tasks
+            job = self.GetJob()
+            tasks = RepositoryUtils.GetJobTasks(job, True)
+            completedChunks = 0
+            for task in tasks:
+                tid = int(task.TaskId)
+                if tid < chunkCount and str(task.TaskStatus) == "Completed":
+                    completedChunks += 1
+
+            if completedChunks < chunkCount:
+                self.FailRender("Concat waiting for chunks: %d/%d complete. Will retry." % (completedChunks, chunkCount))
+
+            # All chunks done -- build the concat list file
+            self.LogInfo("All %d chunks complete. Building concat list." % chunkCount)
+
+            chunkFiles = []
+            for i in range(chunkCount):
+                cf = self.GetPluginInfoEntryWithDefault("ChunkOutputFile_%d" % i, "")
+                cf = RepositoryUtils.CheckPathMapping(cf)
+                cf = self.ProcessPath(cf)
+                if not cf:
+                    self.FailRender("ChunkOutputFile_%d not found in PluginInfo." % i)
+                chunkFiles.append(cf)
+
+            missing = [f for f in chunkFiles if not File.Exists(f)]
+            if missing:
+                self.FailRender("Chunk files missing: %s" % str(missing))
+
+            outputFile = self.GetPluginInfoEntryWithDefault("OutputFile", "")
+            outputFile = RepositoryUtils.CheckPathMapping(outputFile)
+            outputFile = self.ProcessPath(outputFile)
+            concatListFile = Path.ChangeExtension(outputFile, ".concat.txt")
+
+            self.LogInfo("Writing concat list: %s" % concatListFile)
+            with open(concatListFile, "w") as f:
+                for cf in chunkFiles:
+                    f.write("file '%s'\n" % cf)
+            self.LogInfo("Concat list written with %d entries." % chunkCount)
         
     def PostRenderTasks(self):
         self.LogInfo( "FFmpeg job finished." )
+
+        concatTaskStr = self.GetPluginInfoEntryWithDefault("ConcatTask", "")
+        taskId = str(self.GetCurrentTaskId())
+
+        # ── Concat task completed: clean up temp files ────────────────
+        if concatTaskStr != "" and taskId == concatTaskStr:
+            chunkCount = int(self.GetPluginInfoEntryWithDefault("ConcatChunkCount", "0"))
+            if chunkCount > 0:
+                cf = self.GetPluginInfoEntryWithDefault("ChunkOutputFile_0", "")
+                cf = RepositoryUtils.CheckPathMapping(cf)
+                cf = self.ProcessPath(cf)
+                if cf:
+                    tempDir = Path.GetDirectoryName(cf)
+                    if tempDir and Directory.Exists(tempDir):
+                        Directory.Delete(tempDir, True)
+                        self.LogInfo("Cleanup: deleted temp folder %s" % tempDir)
+
+            outputFile = self.GetPluginInfoEntryWithDefault("OutputFile", "")
+            outputFile = RepositoryUtils.CheckPathMapping(outputFile)
+            outputFile = self.ProcessPath(outputFile)
+            concatListFile = Path.ChangeExtension(outputFile, ".concat.txt")
+            if File.Exists(concatListFile):
+                File.Delete(concatListFile)
+                self.LogInfo("Cleanup: deleted concat list %s" % concatListFile)
         
     def HandleStdoutError(self):
         self.FailRender( self.GetRegexMatch(0) )
 
     def HandleStdoutProgress(self):
-        # Chunk mode: use per-task frame count for progress calculation
         taskId = str(self.GetCurrentTaskId())
         chunkCount = self.GetPluginInfoEntryWithDefault("ChunkFrameCount_" + taskId, "")
         if chunkCount:
@@ -196,8 +291,6 @@ class FFmpegPlugin(DeadlinePlugin):
                 pass
             return
 
-        # Non-chunk mode: ExtraInfo0 = "startFrame-endFrame"
-        # FFmpeg's frame= counter is zero-indexed from start of encode, not source frame numbers.
         rangeStr = self.GetJob().JobExtraInfo0
         if not rangeStr or "-" not in rangeStr:
             return
