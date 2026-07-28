@@ -104,6 +104,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         self.AddStdoutHandlerCallback(non_fatal_errors_regex).HandleCallback += self.HandleNonFatalError
 
         self.AddStdoutHandlerCallback( ".*error: internal verification failure, sorry.*" ).HandleCallback += self.HandleStdoutError
+        self.AddStdoutHandlerCallback( ".*Unable to Render:.*" ).HandleCallback += self.HandleStdoutError
         self.AddStdoutHandlerCallback( "INFO:This project contains .*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( "This project contains a reference to a missing effect.*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( ".*Unable to obtain a license.*" ).HandleCallback += self.HandleStdoutError
