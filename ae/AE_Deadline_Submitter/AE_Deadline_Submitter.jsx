@@ -36,7 +36,8 @@
 //           all encode jobs in a second call. Eliminates the ~1.5s-per-job overhead.
 //           Removed -GetSlaveNamesInPool pool query (another process spawn); task
 //           count now falls back to DEFAULT_TASK_COUNT when no limit/allowlist is set.
-// v1.96   — List all 3rd part effects in project.
+// v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render.
+// v1.97   — FFmpeg Post-Renders sent to ffmpeg pool, not ae. Fixed error with date template tokens in folder creation.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -54,7 +55,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.94";
+    var SCRIPT_VERSION = "v1.97";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -122,6 +123,42 @@
                 path = path.substring(0, dotIdx + 1 + extEnd);
         }
         return path.replace("[#", "#").replace("#]", "#");
+    }
+
+    // Resolves AE File Name Template tokens in the DIRECTORY portion only.
+    // aerender templates the filename portion of -output correctly but treats
+    // the directory as a literal path, so folder tokens (e.g. [dateMonth]) must
+    // be resolved at submit time or Deadline creates a literal "[dateMonth]..."
+    // folder. The filename is returned untouched so frame-padding tokens and
+    // aerender's own filename templating are unaffected. `now` is passed in so
+    // every path in a submission resolves against a single timestamp.
+    function resolveDirTokens(fullPath, compName, now) {
+        var lastSlash = Math.max(fullPath.lastIndexOf("\\"), fullPath.lastIndexOf("/"));
+        if (lastSlash < 0) return fullPath;              // no directory to resolve
+
+        var dir  = fullPath.substring(0, lastSlash);
+        var file = fullPath.substring(lastSlash);        // keeps separator + filename tokens intact
+
+        function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+        var projName = "";
+        if (app.project.file)
+            projName = decodeURI(app.project.file.name).replace(/\.[^.]+$/, "");
+
+        // Folder tokens only. Note: literal text like the "26" in "[dateMonth][dateDay]26"
+        // is not a token and is left as-is. Add more tokens here if used in folder paths.
+        var map = {
+            "[dateYear]":    String(now.getFullYear()),
+            "[dateMonth]":   pad2(now.getMonth() + 1),
+            "[dateDay]":     pad2(now.getDate()),
+            "[projectName]": projName,
+            "[compName]":    compName
+        };
+
+        for (var token in map)
+            dir = dir.split(token).join(map[token]);     // global, ExtendScript-safe replace
+
+        return dir + file;
     }
 
     function parseJobId(result) {
@@ -474,7 +511,7 @@
             label:     "ProRes422 Proxy",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 7 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 0 -pix_fmt yuv422p10le -vendor apl0 -q:v 9 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             metadata:  "Apple ProRes 422 Proxy",
             suffix:    "_ProRes422Proxy"
         },
@@ -506,7 +543,7 @@
             label:     "NotchLC",
             engine:    "notchlc",
             ext:       "mov",
-            quality:   800,
+            quality:   700,
             suffix:    "_Notch"
         }
     ];
@@ -1787,6 +1824,13 @@ var nameRow = makeRow(jobP);
             if (encodeSlots[es].enabled) enabledSlots.push(es);
         }
 
+        // Resolve folder tokens once, against a single timestamp, so the render
+        // output, encode input, and Monitor tracking all point at the same real
+        // folder (in-place: encode builders read d.outputPath downstream).
+        var SUBMIT_NOW = new Date();
+        for (var ri = 0; ri < itemData.length; ri++)
+            itemData[ri].outputPath = resolveDirTokens(itemData[ri].outputPath, itemData[ri].compName, SUBMIT_NOW);
+
         // ── Phase 1: Write all render job files ───────────────────────────
         var renderPairs = [];   // { jobInfo: File, pluginInfo: File }
         var renderItems = [];   // parallel array of itemData entries
@@ -1799,9 +1843,9 @@ var nameRow = makeRow(jobP);
 
             var jn = d.compName;
             if (d.isMmr)
-                jn += " (Image Seq) " + (d.endFrame - d.startFrame + 1) + " frames";
+                jn += " (IMG) " + (d.endFrame - d.startFrame + 1) + " frames";
             else
-                jn += " (Movie) " + (d.endFrame - d.startFrame + 1) + " frames";
+                jn += " (MOV) " + (d.endFrame - d.startFrame + 1) + " frames";
 
             // ── JobInfo (unique filename per item) ─────────────────────────
             var si = File(tf + "ae_render_ji_" + i + ".job"); si.open("w");
@@ -1828,7 +1872,7 @@ var nameRow = makeRow(jobP);
             }
 
             for (var j = 1; j <= rq.numOutputModules; j++)
-                si.writeln("OutputFilename" + (j - 1) + "=" + cleanOutputPath(rq.outputModule(j).file.fsName));
+                si.writeln("OutputFilename" + (j - 1) + "=" + cleanOutputPath(resolveDirTokens(rq.outputModule(j).file.fsName, d.compName, SUBMIT_NOW)));
             if (usedFontStr)
                 si.writeln("ExtraInfo0=" + usedFontStr);
             if (usedEffectStr)                                    // <-- add
@@ -1840,7 +1884,7 @@ var nameRow = makeRow(jobP);
             pi.writeln("SceneFile=" + ppath);
             pi.writeln("Comp="      + d.compName);
             pi.writeln("RQIndex="   + d.rqIndex);
-            pi.writeln("Output="    + rq.outputModule(1).file.fsName);
+            pi.writeln("Output="    + d.outputPath);   // dir tokens resolved in Phase-1 pass; filename left for aerender
             if (d.isMmr) {
                 pi.writeln("MultiMachineMode=True");
                 pi.writeln("MultiMachineStartFrame=" + d.startFrame);
