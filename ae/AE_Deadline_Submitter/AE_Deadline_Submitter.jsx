@@ -36,6 +36,7 @@
 //           all encode jobs in a second call. Eliminates the ~1.5s-per-job overhead.
 //           Removed -GetSlaveNamesInPool pool query (another process spawn); task
 //           count now falls back to DEFAULT_TASK_COUNT when no limit/allowlist is set.
+// v1.96   — List all 3rd part effects in project.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -1731,11 +1732,44 @@ var nameRow = makeRow(jobP);
                     if (!seen[fam]) { seen[fam] = true; names.push(fam); }
                 }
                 names.sort();
-                usedFontStr = "Fonts Used: " + names.join(", ");
+                usedFontStr = "Fonts: " + names.join(", ");
                 if (usedFontStr.length > 900)
                     usedFontStr = usedFontStr.substring(0, 900) + "...";
             }
         } catch(e) { /* AE < 24.0 -- usedFonts unavailable, skip silently */ }
+
+// Collect deduplicated 3rd-party effect list for job metadata (project-wide)
+        var NATIVE_FX_PREFIXES = ["ADBE ", "APC ", "CS ", "CC ", "Pseudo/"];
+        var usedEffectStr = "";
+        try {
+            var seenFx = {};
+            var fxNames = [];
+            for (var p = 1; p <= app.project.numItems; p++) {
+                var it = app.project.item(p);
+                if (!(it instanceof CompItem)) continue;
+                for (var L = 1; L <= it.numLayers; L++) {
+                    var fxGroup = it.layer(L).property("ADBE Effect Parade");
+                    if (!fxGroup) continue; // camera/light layers have no effects group
+                    for (var e = 1; e <= fxGroup.numProperties; e++) {
+                        var fx = fxGroup.property(e);
+                        var mn = fx.matchName;
+                        var isNative = false;
+                        for (var n = 0; n < NATIVE_FX_PREFIXES.length; n++) {
+                            if (mn.indexOf(NATIVE_FX_PREFIXES[n]) === 0) { isNative = true; break; }
+                        }
+                        if (isNative) continue;
+                        var label = fx.name;
+                        if (!seenFx[label]) { seenFx[label] = true; fxNames.push(label); }
+                    }
+                }
+            }
+            if (fxNames.length) {
+                fxNames.sort();
+                usedEffectStr = "Plugins: " + fxNames.join(", ");
+                if (usedEffectStr.length > 900)
+                    usedEffectStr = usedEffectStr.substring(0, 900) + "...";
+            }
+        } catch(e) { /* effect enumeration failed -- skip silently */ }
 
         var pri    = clampValue(parseInt(etPri.text), 0, maximumPriority);
         // Re-read machine list from UI in case onChange didn't fire
@@ -1797,6 +1831,8 @@ var nameRow = makeRow(jobP);
                 si.writeln("OutputFilename" + (j - 1) + "=" + cleanOutputPath(rq.outputModule(j).file.fsName));
             if (usedFontStr)
                 si.writeln("ExtraInfo0=" + usedFontStr);
+            if (usedEffectStr)                                    // <-- add
+                si.writeln("ExtraInfo1=" + usedEffectStr);        // <-- add
             si.close();
 
             // ── PluginInfo (unique filename per item) ──────────────────────
