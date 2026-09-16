@@ -1,0 +1,40 @@
+[State]
+Type=Enum
+Items=Global Enabled;Opt-In;Disabled
+Category=Options
+CategoryOrder=0
+Index=0
+Label=State
+Default=Disabled
+Description=How this event plug-in should respond to events. If Global, all jobs will trigger the events for this plugin. If Opt-In, jobs can choose to trigger the events for this plugin. If Disabled, no events are triggered for this plugin.
+
+[SizeThresholdKB]
+Type=integer
+Minimum=1
+Maximum=1000000
+Category=Validation
+CategoryOrder=1
+Index=0
+Label=Size Threshold (KB)
+Default=1
+Description=A rendered frame smaller than this is treated as bad and deleted. 1 KB catches true 0kb and truncated frames only. Raising this risks deleting legitimately sparse frames (near-black, empty alpha), so only raise it to a known real minimum for your output format.
+
+[MaxHealPasses]
+Type=integer
+Minimum=1
+Maximum=20
+Category=Validation
+CategoryOrder=1
+Index=1
+Label=Max Heal Passes
+Default=3
+Description=The maximum number of times a job may be healed and requeued. Once this is reached the job is requeued, suspended and reported instead of healed again, so genuinely unrenderable frames fail loudly rather than looping forever.
+
+[HoldDependentJobs]
+Type=boolean
+Category=Validation
+CategoryOrder=1
+Index=2
+Label=Hold Dependent Jobs
+Default=True
+Description=If enabled, any job depending on the healed job that the pending job scan has already released is requeued and returned to the pending state, so post-render encodes cannot run against an incomplete sequence. Disable only if you want dependents left alone.
