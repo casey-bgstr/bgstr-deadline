@@ -6,7 +6,7 @@ CategoryOrder=0
 Index=0
 Label=State
 Default=Disabled
-Description=How this event plug-in should respond to events. If Global, all jobs will trigger the events for this plugin. If Opt-In, jobs can choose to trigger the events for this plugin. If Disabled, no events are triggered for this plugin.
+Description=How this event plug-in should respond to events. FrameCheck only acts on After Effects jobs submitted in Multi-Machine mode; all other jobs are ignored. If Global, all jobs will trigger the events for this plugin. If Opt-In, jobs can choose to trigger the events for this plugin. If Disabled, no events are triggered for this plugin.
 
 [SizeThresholdKB]
 Type=integer
@@ -38,3 +38,34 @@ Index=2
 Label=Hold Dependent Jobs
 Default=True
 Description=If enabled, any job depending on the healed job that the pending job scan has already released is requeued and returned to the pending state, so post-render encodes cannot run against an incomplete sequence. Disable only if you want dependents left alone.
+
+[CheckFileIntegrity]
+Type=boolean
+Category=Validation
+CategoryOrder=1
+Index=3
+Label=Check File Integrity
+Default=True
+Description=If enabled, every frame that passes the size check is also checked for structural damage - an EXR whose scanline offset table was never written or whose blocks run past the end of the file, or a PNG or JPEG missing its end marker. This catches frames a killed render left behind with a valid header and a plausible size but no usable pixel index. Costs well under a kilobyte of reading per frame and no decode.
+
+[CheckThreads]
+Type=integer
+Minimum=1
+Maximum=64
+Category=Validation
+CategoryOrder=1
+Index=4
+Label=Check Threads
+Default=16
+Description=How many frames to check at once. Verification is almost entirely spent waiting on the file server rather than working, so overlapping those waits is what keeps a long sequence quick - 1632 frames takes over a minute single threaded and a few seconds at 16. Lower it if the file server is under strain, or set it to 1 to check frames one at a time.
+
+[SizeOutlierPercent]
+Type=integer
+Minimum=0
+Maximum=99
+Category=Validation
+CategoryOrder=1
+Index=5
+Label=Size Outlier Percent
+Default=0
+Description=Off by default. When set above 0, a frame smaller than this percentage of the frames around it is treated as bad even if its structure is intact, which is the only way to catch a valid file whose image is wrong. It costs no extra reading because the sizes come from the folder listing. The risk is false positives: a deliberate fade to black or a legitimately empty frame is small and would be flagged, deleted, re-rendered identically small, and eventually suspend the job. Only turn this on for sequences with consistent image content, starting around 50.
