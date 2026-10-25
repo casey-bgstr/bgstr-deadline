@@ -38,6 +38,7 @@
 //           count now falls back to DEFAULT_TASK_COUNT when no limit/allowlist is set.
 // v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render.
 // v1.97   — FFmpeg Post-Renders sent to ffmpeg pool, not ae. Fixed error with date template tokens in folder creation.
+//v1.98 - Added HAP encoders
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -504,7 +505,7 @@
             label:     "H264",
             engine:    "ffmpeg",
             ext:       "mp4",
-            codecArgs: "-c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart",
+            codecArgs: "-c:v libx264 -preset medium -crf 25 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -movflags +faststart",
             suffix:    "_H264"
         },
         {
@@ -527,7 +528,7 @@
             label:     "ProRes4444",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -vendor apl0 -q:v 6 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             metadata:  "Apple ProRes 4444",
             suffix:    "_ProRes4444"
         },
@@ -535,7 +536,7 @@
             label:     "ProRes4444 XQ",
             engine:    "ffmpeg",
             ext:       "mov",
-            codecArgs: "-c:v prores_ks -profile:v 5 -pix_fmt yuva444p10le -vendor apl0 -q:v 7 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
+            codecArgs: "-c:v prores_ks -profile:v 5 -pix_fmt yuva444p10le -vendor apl0 -q:v 6 -alpha_bits 16 -color_range tv -color_primaries bt709 -color_trc bt709 -colorspace bt709",
             metadata:  "Apple ProRes 4444 XQ",
             suffix:    "_ProRes4444XQ"
         },
@@ -546,6 +547,20 @@
             quality:   700,
             suffix:    "_Notch"
         }
+            {
+            label:     "HAPQ",
+            engine:    "ffmpeg",
+            ext:       "mov",
+            codecArgs: "-c:v hap -format hap_q -pix_fmt rgba",
+            suffix:    "_HAPQ"
+        },
+        {
+            label:     "HAP Alpha",
+            engine:    "ffmpeg",
+            ext:       "mov",
+            codecArgs: "-c:v hap -format hap_alpha -pix_fmt rgba",
+            suffix:    "_HAPAlpha"
+        },
     ];
 
     function getPresetByLabel(label) {
@@ -1580,7 +1595,7 @@ var nameRow = makeRow(jobP);
             pi.writeln("InputArgs0=");
             pi.writeln("ReplacePadding0=false");
             var movieOutputArgs = (slot.half ? "-vf scale=iw/2:ih/2 " : "") + preset.codecArgs;
-            var movieAudioArgs = movieAudio ? " -c:a aac -b:a 320k" : " -an";
+            var movieAudioArgs = movieAudio ? " -c:a pcm_s16le" : " -an";
             pi.writeln("OutputFile="    + info.outputFile);
             pi.writeln("OutputArgs="    + movieOutputArgs + movieAudioArgs);
         } else {
@@ -1597,7 +1612,7 @@ var nameRow = makeRow(jobP);
                 var totalFrames = d.endFrame - d.startFrame + 1;
                 var duration = totalFrames / d.fps;
                 duration = Math.round(duration * 1000) / 1000;
-                seqAudioArgs = " -c:a aac -b:a 320k -t " + duration;
+                seqAudioArgs = " -c:a pcm_s16le -t " + duration;
             }
             pi.writeln("OutputFile="    + info.outputFile);
             pi.writeln("OutputArgs="    + info.outputArgs + seqAudioArgs);
@@ -1843,9 +1858,9 @@ var nameRow = makeRow(jobP);
 
             var jn = d.compName;
             if (d.isMmr)
-                jn += " (IMG) " + (d.endFrame - d.startFrame + 1) + " frames";
+                jn += " (Image Seq) " + (d.endFrame - d.startFrame + 1) + " frames";
             else
-                jn += " (MOV) " + (d.endFrame - d.startFrame + 1) + " frames";
+                jn += " (Movie) " + (d.endFrame - d.startFrame + 1) + " frames";
 
             // ── JobInfo (unique filename per item) ─────────────────────────
             var si = File(tf + "ae_render_ji_" + i + ".job"); si.open("w");
