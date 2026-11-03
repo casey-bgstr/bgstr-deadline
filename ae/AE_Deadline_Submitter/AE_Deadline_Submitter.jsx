@@ -403,6 +403,7 @@
             setIniSetting(p + "Preset",        sl.preset);
             setIniSetting(p + "ScaleDiv",      sl.scaleDiv + "");
             setIniSetting(p + "OutputPath",    sl.outputPath);
+            setIniSetting(p + "CreateFolder",  sl.createFolder);
             setIniSetting(p + "CustomSuffix",  sl.customSuffix);
             setIniSetting(p + "Audio",         toBooleanString(sl.audio));
         }
@@ -436,6 +437,7 @@
             preset:        "ProRes422HQ",
             scaleDiv:      1,            // 1=Full, 2=Half, 3=Third, 4=Quarter
             outputPath:    "",
+            createFolder:  "",
             customSuffix:  "",
             audio:         true
         };
@@ -447,6 +449,7 @@
             preset:        src.preset,
             scaleDiv:      src.scaleDiv,
             outputPath:    src.outputPath,
+            createFolder:  src.createFolder,
             customSuffix:  src.customSuffix,
             audio:         src.audio
         };
@@ -464,6 +467,7 @@
                     preset:        getIniSetting(p + "Preset",                  "ProRes422HQ"),
                     scaleDiv:      clampDiv(getIniSetting(p + "ScaleDiv",       "1")),
                     outputPath:    getIniSetting(p + "OutputPath",              ""),
+                    createFolder:  getIniSetting(p + "CreateFolder",            ""),
                     customSuffix:  getIniSetting(p + "CustomSuffix",  ""),
                     audio:         parseBool(getIniSetting(p + "Audio",         "true"))
                 });
@@ -478,6 +482,7 @@
                 preset:        getIniSetting("EncodePreset",                  "ProRes422HQ"),
                 scaleDiv:      parseBool(getIniSetting("EncodeHalf", "false")) ? 2 : 1,
                 outputPath:    getIniSetting("EncodeOutputPath",              ""),
+                createFolder:  "",
                 customSuffix:  "",
                 audio:         parseBool(getIniSetting("EncodeAudio",         "true"))
             }];
@@ -611,7 +616,19 @@
 
     function resLabel(scaleDiv) {
         scaleDiv = clampDiv(scaleDiv);
-        return (scaleDiv == 2) ? "Half" : (scaleDiv == 3) ? "Third" : (scaleDiv == 4) ? "Quarter" : "Full";
+        if (scaleDiv == 2) return "Half";
+        if (scaleDiv == 3) return "Third";
+        if (scaleDiv == 4) return "Quarter";
+        return "Full";
+    }
+
+    // Map a Resolution dropdown label to its divisor. Read .selection.text, never .index
+    // (ScriptUI ListItem.index is unreliable here; the displayed text is authoritative).
+    function resDivFromLabel(t) {
+        if (t == "Half")    return 2;
+        if (t == "Third")   return 3;
+        if (t == "Quarter") return 4;
+        return 1;
     }
 
     // Returns an FFmpeg "-vf scale=... " fragment (trailing space) or "" for full res.
@@ -623,7 +640,7 @@
         return "-vf scale=trunc(iw/" + scaleDiv + "/2)*2:trunc(ih/" + scaleDiv + "/2)*2 ";
     }
 
-    function buildFfmpegPluginInfo(d, preset, scaleDiv, outputDir, customSuffix) {
+    function buildFfmpegPluginInfo(d, preset, scaleDiv, outputDir, customSuffix, createFolder) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
 
@@ -655,6 +672,7 @@
         var outDirFwd = (outputDir != "" ? outputDir : defaultDir).replace(/\\/g, "/");
         if (outDirFwd.charAt(outDirFwd.length - 1) == "/")
             outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
+        if (createFolder) outDirFwd += "/" + createFolder;   // Create Folder subfolder
 
         var outputFile = outDirFwd + "/" + baseName + "." + preset.ext;
 
@@ -714,7 +732,7 @@
 
     // Builds the NotchLC output path: strip bracket block, swap extension,
     // apply custom output dir and codec suffix if set.
-    function buildNotchLCOutputPath(d, preset, outputDir, customSuffix) {
+    function buildNotchLCOutputPath(d, preset, outputDir, customSuffix, createFolder) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
 
@@ -742,6 +760,7 @@
         var outDirFwd = (outputDir != "" ? outputDir : defaultDir).replace(/\\/g, "/");
         if (outDirFwd.charAt(outDirFwd.length - 1) == "/")
             outDirFwd = outDirFwd.substring(0, outDirFwd.length - 1);
+        if (createFolder) outDirFwd += "/" + createFolder;   // Create Folder subfolder
 
         return outDirFwd + "/" + baseName + "." + preset.ext;
     }
@@ -752,11 +771,11 @@
     // FPS is always inherited from the comp via d.fps — never hardcoded.
     // halfRes uses NotchLC's native -resize flag (requires comp dimensions from d).
     // Audio: NotchLC has no audio muxing — audio slot setting is silently ignored.
-    function buildNotchLCArgs(d, preset, outputDir, customSuffix, scaleDiv) {
+    function buildNotchLCArgs(d, preset, outputDir, customSuffix, scaleDiv, createFolder) {
         var cleanPath = stripTrailingFrameNumber(d.outputPath);
         var cleanFwd  = cleanPath.replace(/\\/g, "/");
         var fps       = fpsToDecimal(canonicalizeFps(d.fps));
-        var outFile   = buildNotchLCOutputPath(d, preset, outputDir, customSuffix);
+        var outFile   = buildNotchLCOutputPath(d, preset, outputDir, customSuffix, createFolder);
 
         // Always -alpha: harmless on opaque sources, automatically captures RGBA.
         //
@@ -1211,26 +1230,34 @@ var nameRow = makeRow(jobP);
         var slot = encodeSlots[slotIndex];
         var dlg = new Window("dialog", "Post-Render Settings" + (encodeSlots.length > 1 ? " [" + (slotIndex + 1) + "]" : ""), undefined, { resizeable: false });
         dlg.orientation   = "column";
-        dlg.alignChildren = ["left", "top"];
+        dlg.alignChildren = ["fill", "top"];
         dlg.spacing       = 10;
         dlg.margins       = 16;
 
-        var DD_W   = 150;  // codec / resolution / audio / suffix controls
-        var DEST_W = 280;  // destination path field
-        var BTN_W  = 70;   // bottom buttons
+        var LBL_W  = 78;    // label column in the settings panel ("Resolution" fits)
+        var DD_W   = 150;   // Codec / Resolution / Audio dropdowns
+        var OUT_W  = 300;   // Output Location path field
+        var HALF_W = 150;   // Create Folder / Add Suffix fields
+        var BTN_W  = 70;    // bottom buttons
 
-        // ── Row 1: Codec + Resolution ───────────────────────────────────────────
-        var row1 = dlg.add("group");
-        row1.orientation   = "row";
-        row1.alignChildren = ["left", "top"];
-        row1.spacing       = 10;
+        // ── Top: settings panel (left) + output area (right) ────────────────────
+        var topRow = dlg.add("group");
+        topRow.orientation   = "row";
+        topRow.alignChildren = ["left", "top"];
+        topRow.spacing       = 12;
 
-        var codecPnl = row1.add("panel", undefined, "Codec");
-        codecPnl.orientation   = "column";
-        codecPnl.alignChildren = ["left", "top"];
-        codecPnl.margins       = 10;
-        codecPnl.spacing       = 10;
-        var dlgDdCodec = codecPnl.add("dropdownlist", undefined);
+        // LEFT: Codec / Resolution / Audio as labeled rows in one bordered panel.
+        var setPnl = topRow.add("panel", undefined, "");
+        setPnl.orientation   = "column";
+        setPnl.alignChildren = ["left", "top"];
+        setPnl.margins       = 12;
+        setPnl.spacing       = 10;
+
+        var cRow = setPnl.add("group");
+        cRow.orientation = "row"; cRow.alignChildren = ["left", "center"]; cRow.spacing = 8;
+        var cLbl = cRow.add("statictext", undefined, "Codec");
+        cLbl.preferredSize.width = LBL_W;
+        var dlgDdCodec = cRow.add("dropdownlist", undefined);
         dlgDdCodec.preferredSize.width = DD_W;
         dlgDdCodec.helpTip = "Select the output codec.";
         var pLabels = getPresetLabels();
@@ -1240,59 +1267,58 @@ var nameRow = makeRow(jobP);
             if (dlgDdCodec.items[i].text == slot.preset) { dlgDdCodec.selection = i; break; }
         }
 
-        var resPnl = row1.add("panel", undefined, "Resolution");
-        resPnl.orientation   = "column";
-        resPnl.alignChildren = ["left", "top"];
-        resPnl.margins       = 10;
-        resPnl.spacing       = 10;
-        var dlgDdRes = resPnl.add("dropdownlist", undefined, ["Full", "Half", "Third", "Quarter"]);
+        var rRow = setPnl.add("group");
+        rRow.orientation = "row"; rRow.alignChildren = ["left", "center"]; rRow.spacing = 8;
+        var rLbl = rRow.add("statictext", undefined, "Resolution");
+        rLbl.preferredSize.width = LBL_W;
+        var resDiv = (slot.scaleDiv >= 2 && slot.scaleDiv <= 4) ? slot.scaleDiv : 1;  // live-captured choice
+        var dlgDdRes = rRow.add("dropdownlist", undefined, ["Full", "Half", "Third", "Quarter"]);
         dlgDdRes.preferredSize.width = DD_W;
-        dlgDdRes.selection = (slot.scaleDiv >= 2 && slot.scaleDiv <= 4) ? (slot.scaleDiv - 1) : 0;
+        dlgDdRes.selection = resDiv - 1;
+        dlgDdRes.onChange = function() {
+            if (dlgDdRes.selection) resDiv = resDivFromLabel(dlgDdRes.selection.text);
+        };
         dlgDdRes.helpTip = "Downscale encoded output for proxies/previews of large-format elements.\n"
                          + "Full = source resolution. Fractions are relative to the source and forced even.";
 
-        // ── Row 2: Audio + Add Suffix ───────────────────────────────────────────
-        var row2 = dlg.add("group");
-        row2.orientation   = "row";
-        row2.alignChildren = ["left", "top"];
-        row2.spacing       = 10;
-
-        var audioPnl = row2.add("panel", undefined, "Audio");
-        audioPnl.orientation   = "column";
-        audioPnl.alignChildren = ["left", "top"];
-        audioPnl.margins       = 10;
-        audioPnl.spacing       = 10;
-        var dlgDdAudio = audioPnl.add("dropdownlist", undefined, ["Disabled", "Enabled"]);
+        var aRow = setPnl.add("group");
+        aRow.orientation = "row"; aRow.alignChildren = ["left", "center"]; aRow.spacing = 8;
+        var aLbl = aRow.add("statictext", undefined, "Audio");
+        aLbl.preferredSize.width = LBL_W;
+        var audioOn = slot.audio ? true : false;  // live-captured choice
+        var dlgDdAudio = aRow.add("dropdownlist", undefined, ["Disabled", "Enabled"]);
         dlgDdAudio.preferredSize.width = DD_W;
-        dlgDdAudio.selection = slot.audio ? 1 : 0;
+        dlgDdAudio.selection = audioOn ? 1 : 0;
+        dlgDdAudio.onChange = function() {
+            audioOn = (dlgDdAudio.selection && dlgDdAudio.selection.text == "Enabled") ? true : false;
+        };
         dlgDdAudio.helpTip = "Enabled auto-detects the topmost audio layer in each comp and muxes it in.\n"
                            + "Ignored for NotchLC.";
 
-        var sufPnl = row2.add("panel", undefined, "Add Suffix");
-        sufPnl.orientation   = "column";
-        sufPnl.alignChildren = ["left", "top"];
-        sufPnl.margins       = 10;
-        sufPnl.spacing       = 10;
-        var dlgEtSuffix = sufPnl.add("edittext", undefined, slot.customSuffix || "");
-        dlgEtSuffix.preferredSize.width = DD_W;
-        dlgEtSuffix.helpTip = "Text appended to the output filename before the extension (e.g. _v02).\n"
-                            + "Include your own leading underscore. Leave empty for none.";
+        // RIGHT: Output Location on top; Create Folder + Add Suffix below.
+        var rightCol = topRow.add("group");
+        rightCol.orientation   = "column";
+        rightCol.alignChildren = ["fill", "top"];
+        rightCol.spacing       = 10;
 
-        // ── Destination Folder ──────────────────────────────────────────────────
-        var destPnl = dlg.add("panel", undefined, "Destination Folder");
-        destPnl.orientation   = "row";
-        destPnl.alignChildren = ["left", "center"];
-        destPnl.margins       = 10;
-        destPnl.spacing       = 10;
-        destPnl.alignment     = ["fill", "top"];
+        var outPnl = rightCol.add("panel", undefined, "Output Location");
+        outPnl.orientation   = "row";
+        outPnl.alignChildren = ["left", "center"];
+        outPnl.margins       = 10;
+        outPnl.spacing       = 8;
+        outPnl.alignment     = ["fill", "top"];
 
-        var dlgEtDest = destPnl.add("edittext", undefined, slot.outputPath || "");
-        dlgEtDest.preferredSize.width = DEST_W;
-        dlgEtDest.alignment = ["fill", "center"];
-        dlgEtDest.helpTip   = "Output folder for encoded files. Leave empty to place next to source.";
+        var dlgEtDest = outPnl.add("edittext", undefined, slot.outputPath || "");
+        dlgEtDest.preferredSize.width = OUT_W;
+        dlgEtDest.alignment           = ["fill", "center"];
+        dlgEtDest.minimumSize.width   = 160;
+        dlgEtDest.helpTip   = "Base folder for encoded files. Leave empty to place next to the source render.";
 
-        var dlgBtnDestBrowse = destPnl.add("button", undefined, "\u2026");
-        dlgBtnDestBrowse.preferredSize = [34, 22];
+        var dlgBtnDestBrowse = outPnl.add("button", undefined, "\u2026");
+        dlgBtnDestBrowse.preferredSize = [30, 22];
+        dlgBtnDestBrowse.minimumSize   = [30, 22];
+        dlgBtnDestBrowse.maximumSize   = [30, 22];
+        dlgBtnDestBrowse.alignment     = ["right", "center"];
         dlgBtnDestBrowse.helpTip = "Browse for output folder.";
         dlgBtnDestBrowse.onClick = function() {
             // Seed picker at current custom path, or first queued item's output folder
@@ -1316,27 +1342,73 @@ var nameRow = makeRow(jobP);
             }
         };
 
+        var brRow = rightCol.add("group");
+        brRow.orientation   = "row";
+        brRow.alignChildren = ["fill", "top"];
+        brRow.spacing       = 10;
+
+        var createPnl = brRow.add("panel", undefined, "Create Folder");
+        createPnl.orientation   = "column";
+        createPnl.alignChildren = ["fill", "top"];
+        createPnl.margins       = 10;
+        createPnl.spacing       = 10;
+        createPnl.alignment     = ["fill", "top"];
+        var dlgEtCreate = createPnl.add("edittext", undefined, slot.createFolder || "");
+        dlgEtCreate.preferredSize.width = HALF_W;
+        dlgEtCreate.helpTip = "Optional. A subfolder created inside Output Location at submit;\n"
+                            + "encoded files go inside it. Leave empty to write to Output Location directly.";
+
+        var sufPnl = brRow.add("panel", undefined, "Add Suffix");
+        sufPnl.orientation   = "column";
+        sufPnl.alignChildren = ["fill", "top"];
+        sufPnl.margins       = 10;
+        sufPnl.spacing       = 10;
+        sufPnl.alignment     = ["fill", "top"];
+        var dlgEtSuffix = sufPnl.add("edittext", undefined, slot.customSuffix || "");
+        dlgEtSuffix.preferredSize.width = HALF_W;
+        dlgEtSuffix.helpTip = "Text appended to the output filename before the extension (e.g. _v02).\n"
+                            + "Include your own leading underscore. Leave empty for none.";
+
         // ── Divider ─────────────────────────────────────────────────────────────
         var divider = dlg.add("panel");
         divider.alignment = ["fill", "top"];
 
-        // ── Cancel / Save ───────────────────────────────────────────────────────
+        // ── Reset (left)  |  Cancel / Save (right) ───────────────────────────────
         var btnRow = dlg.add("group");
         btnRow.orientation   = "row";
         btnRow.alignChildren = ["right", "center"];
         btnRow.spacing       = 10;
         btnRow.alignment     = ["fill", "top"];
 
-        var dlgBtnCancel = btnRow.add("button", undefined, "Cancel", { name: "cancel" });
-        dlgBtnCancel.preferredSize.width = BTN_W;
-        var dlgBtnSave   = btnRow.add("button", undefined, "Save",   { name: "ok" });
-        dlgBtnSave.preferredSize.width   = BTN_W;
+        var BTN_SZ = [BTN_W, 24];
+
+        var dlgBtnReset = btnRow.add("button", undefined, "Reset");
+        dlgBtnReset.preferredSize = dlgBtnReset.minimumSize = dlgBtnReset.maximumSize = BTN_SZ;
+        dlgBtnReset.alignment = ["left", "center"];
+        dlgBtnReset.helpTip = "Restore this slot's settings to defaults (does not save until you click Save).";
+
+        var dlgBtnCancel = btnRow.add("button", undefined, "Cancel");
+        dlgBtnCancel.preferredSize = dlgBtnCancel.minimumSize = dlgBtnCancel.maximumSize = BTN_SZ;
+        var dlgBtnSave   = btnRow.add("button", undefined, "Save");
+        dlgBtnSave.preferredSize = dlgBtnSave.minimumSize = dlgBtnSave.maximumSize = BTN_SZ;
+
+        dlg.cancelElement = dlgBtnCancel;
+
+        dlgBtnReset.onClick = function() {
+            dlgDdCodec.selection = 0;
+            dlgDdRes.selection   = 0;   resDiv  = 1;      // Full
+            dlgDdAudio.selection = 0;   audioOn = false;  // Disabled
+            dlgEtDest.text       = "";
+            dlgEtCreate.text     = "";
+            dlgEtSuffix.text     = "";
+        };
 
         dlgBtnSave.onClick = function() {
             slot.preset        = dlgDdCodec.selection ? dlgDdCodec.selection.text : slot.preset;
-            slot.scaleDiv      = dlgDdRes.selection ? (dlgDdRes.selection.index + 1) : 1;
-            slot.audio         = (dlgDdAudio.selection && dlgDdAudio.selection.index == 1) ? true : false;
+            slot.scaleDiv      = resDiv;
+            slot.audio         = audioOn;
             slot.outputPath    = trim(dlgEtDest.text);
+            slot.createFolder  = trim(dlgEtCreate.text);
             slot.customSuffix  = trim(dlgEtSuffix.text);
             saveEncodeSettings();
             dlg.close(1);
@@ -1557,10 +1629,18 @@ var nameRow = makeRow(jobP);
     // ██  SUBMIT ENCODE JOB
     // ══════════════════════════════════════════════════════════════════════════
 
+    // Create an encode output directory (Output Location + optional Create Folder)
+    // at submit time so the farm worker can write into it.
+    function createEncodeDir(dir) {
+        if (!dir) return;
+        var f = new Folder(dir);
+        if (!f.exists) f.create();
+    }
+
     function submitEncodeJob(jobIds, d, slot, audioPath, batchName, pri) {
         var preset    = getPresetByLabel(slot.preset);
         var outputDir = (slot.outputPath != "") ? slot.outputPath : "";
-        var info      = buildFfmpegPluginInfo(d, preset, slot.scaleDiv, outputDir, slot.customSuffix);
+        var info      = buildFfmpegPluginInfo(d, preset, slot.scaleDiv, outputDir, slot.customSuffix, slot.createFolder);
         var tf        = getTempFolder();
 
         // For movie inputs, audio is already baked into the rendered .mov by AE's
@@ -1595,6 +1675,7 @@ var nameRow = makeRow(jobP);
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
         var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
+        createEncodeDir(encOutDir);   // Output Location + Create Folder, made before the farm writes
         si.writeln("OutputDirectory0=" + encOutDir);
         si.writeln("OutputFilename0="  + encOutFile);
         // ExtraInfo0: frame range used by FFmpeg.py progress handler to compute % complete
@@ -1649,7 +1730,7 @@ var nameRow = makeRow(jobP);
     function submitNotchLCJob(jobIds, d, slot, batchName, pri) {
         var preset    = getPresetByLabel(slot.preset);
         var outputDir = (slot.outputPath != "") ? slot.outputPath : "";
-        var info      = buildNotchLCArgs(d, preset, outputDir, slot.customSuffix, slot.scaleDiv);
+        var info      = buildNotchLCArgs(d, preset, outputDir, slot.customSuffix, slot.scaleDiv, slot.createFolder);
         var tf        = getTempFolder();
 
         var encJobName = outputBaseName(d.outputPath) + " - " + preset.label
@@ -1677,6 +1758,7 @@ var nameRow = makeRow(jobP);
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
         var encOutFile   = lastSlashEnc >= 0 ? outFwd.substring(lastSlashEnc + 1) : outFwd;
+        createEncodeDir(encOutDir);   // Output Location + Create Folder, made before the farm writes
         si.writeln("OutputDirectory0=" + encOutDir);
         si.writeln("OutputFilename0="  + encOutFile);
         // ExtraInfo0: frame range used by CommandLine.py progress handler to compute % complete
