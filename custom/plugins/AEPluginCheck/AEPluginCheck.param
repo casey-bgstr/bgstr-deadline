@@ -1,0 +1,93 @@
+[About]
+Type=label
+Label=About
+Category=About Plugin
+CategoryOrder=-1
+Index=0
+Default=AE Plugin Check for Deadline
+Description=Not configurable
+
+[ConcurrentTasks]
+Type=label
+Label=ConcurrentTasks
+Category=About Plugin
+CategoryOrder=-1
+Index=0
+Default=False
+Description=Not configurable
+
+[RenderExecutable24_0]
+Type=multilinemultifilename
+Label=After Effects 2024 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=0
+Default=C:\Program Files\Adobe\Adobe After Effects 2024\Support Files\aerender.exe;/Applications/Adobe After Effects 2024/aerender
+Description=Path to aerender for After Effects 2024. Enter alternative paths on separate lines.
+
+[RenderExecutable25_0]
+Type=multilinemultifilename
+Label=After Effects 2025 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=1
+Default=C:\Program Files\Adobe\Adobe After Effects 2025\Support Files\aerender.exe;/Applications/Adobe After Effects 2025/aerender
+Description=Path to aerender for After Effects 2025. Enter alternative paths on separate lines.
+
+[RenderExecutable26_0]
+Type=multilinemultifilename
+Label=After Effects 2026 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=2
+Default=C:\Program Files\Adobe\Adobe After Effects 2026\Support Files\aerender.exe;/Applications/Adobe After Effects 2026/aerender
+Description=Path to aerender for After Effects 2026. Enter alternative paths on separate lines.
+
+[FFmpeg_RenderExecutable]
+Type=multilinemultifilename
+Label=FFmpeg Executable
+Category=Render Executables
+CategoryOrder=0
+Index=3
+Default=C:\Program Files\FFmpeg\bin\ffmpeg.exe;/usr/local/bin/ffmpeg;/opt/homebrew/bin/ffmpeg
+Description=Path to FFmpeg, used by the grid job. Enter alternative paths on separate lines.
+
+[GridFontWindows]
+Type=filename
+Label=Grid Caption Font (Windows)
+Category=Grid
+CategoryOrder=1
+Index=0
+Default=C:/Windows/Fonts/arial.ttf
+Description=TrueType font used for grid captions when the grid job runs on Windows.
+
+[GridFontMac]
+Type=filename
+Label=Grid Caption Font (Mac)
+Category=Grid
+CategoryOrder=1
+Index=1
+Default=/System/Library/Fonts/Supplemental/Arial.ttf
+Description=TrueType font used for grid captions when the grid job runs on macOS.
+
+[GridTileWidth]
+Type=integer
+Minimum=64
+Maximum=1920
+Label=Grid Tile Width
+Category=Grid
+CategoryOrder=1
+Index=2
+Default=320
+Description=Width in pixels of each image tile in the grid.
+
+[GridTileHeight]
+Type=integer
+Minimum=64
+Maximum=1080
+Label=Grid Tile Height
+Category=Grid
+CategoryOrder=1
+Index=3
+Default=180
+Description=Height in pixels of each image tile in the grid (caption bar is added below).
