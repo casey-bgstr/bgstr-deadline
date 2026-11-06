@@ -91,3 +91,42 @@ CategoryOrder=1
 Index=3
 Default=180
 Description=Height in pixels of each image tile in the grid (caption bar is added below).
+
+[AEVersion]
+Type=enum
+Items=2024;2025;2026
+Label=After Effects Version
+Category=Submission Defaults
+CategoryOrder=2
+Index=0
+Default=2026
+Description=After Effects version the worker jobs render with. Uses the matching Render Executable above.
+
+[ItemTimeout]
+Type=integer
+Minimum=1
+Maximum=120
+Label=Item Timeout (min)
+Category=Submission Defaults
+CategoryOrder=2
+Index=1
+Default=10
+Description=A render queue item that hangs (e.g. a license dialog) is killed after this many minutes and recorded as FAIL. The other items still render.
+
+[AEPool]
+Type=string
+Label=AE Pool
+Category=Submission Defaults
+CategoryOrder=2
+Index=2
+Default=ae
+Description=Pool for the per-worker AE render jobs. A selected worker outside this pool never picks up its job.
+
+[FFmpegPool]
+Type=string
+Label=FFmpeg Pool
+Category=Submission Defaults
+CategoryOrder=2
+Index=3
+Default=ffmpeg
+Description=Pool for the grid job that builds the comparison images with FFmpeg.
