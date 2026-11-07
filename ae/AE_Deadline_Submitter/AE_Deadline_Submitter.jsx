@@ -252,6 +252,16 @@
         return fsName;
     }
 
+    // First folder below the share root: J:\_proj\..., /Volumes/J/_proj/..., \\server\J\_proj\...
+    function getProjectDept(fsName) {
+        var p = String(fsName).replace(/\\/g, "/");
+        if (/^[A-Za-z]:\//.test(p))          p = p.substring(3);
+        else if (p.indexOf("//") === 0)      p = p.replace(/^\/\/[^\/]+\/[^\/]+\/?/, "");
+        else if (/^\/Volumes\//i.test(p))    p = p.replace(/^\/Volumes\/[^\/]+\/?/i, "");
+        var parts = p.split("/");
+        return (parts.length > 1) ? parts[0] : "";  // empty if the .aep sits at the share root
+    }
+
     function bracketsToFfmpegPattern(p) {
         var bs = p.indexOf("[#");
         if (bs < 0) return p;
@@ -414,6 +424,7 @@
 
     var initPriority        = clampValue(parseInt(getIniSetting("Priority",     "50")),  0,   100);
     var initComment         = getIniSetting("Comment", "");
+    var jobDept             = "";   // project folder at NAS root, set in submitMain(); written as Department
     var initMachineList     = getIniSetting("MachineList",     "");
     var initIsBlacklist     = parseBool(getIniSetting("IsBlacklist",     "false"));
     var initSubmitSuspended = parseBool(getIniSetting("SubmitSuspended", "false"));
@@ -1704,6 +1715,7 @@ var nameRow = makeRow(jobP);
         si.writeln("Name="            + encJobName);
         si.writeln("BatchName="       + batchName);
         si.writeln("Comment="         + initComment);
+        si.writeln("Department="      + jobDept);
         si.writeln("Group=none");
         si.writeln("Pool="            + FFMPEG_POOL);
         si.writeln("Priority="        + pri);
@@ -1786,6 +1798,7 @@ var nameRow = makeRow(jobP);
         si.writeln("Name="            + encJobName);
         si.writeln("BatchName="       + batchName);
         si.writeln("Comment="         + initComment);
+        si.writeln("Department="      + jobDept);
         si.writeln("Group=none");
         si.writeln("Pool="            + NOTCH_POOL);
         si.writeln("Priority="        + pri);
@@ -1905,6 +1918,7 @@ var nameRow = makeRow(jobP);
 
         var tf    = getTempFolder();
         var ppath = app.project.file.fsName;
+        jobDept   = getProjectDept(ppath);
         var pname = replaceAll(app.project.file.name, "%20", " ").replace(/\.aepx?$/i, "");
         var jobPrefix = trim(jobNameEdit.text) || pname;
         var now   = new Date();
@@ -2012,6 +2026,7 @@ var nameRow = makeRow(jobP);
             si.writeln("Name="          + jn);
             si.writeln("BatchName="     + sharedBatch);
             si.writeln("Comment="       + initComment);
+            si.writeln("Department="    + jobDept);
             si.writeln("Group=none");
             si.writeln("Pool="          + POOL);
             si.writeln("Priority="      + pri);
