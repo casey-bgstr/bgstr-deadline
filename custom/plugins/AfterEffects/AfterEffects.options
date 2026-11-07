@@ -69,6 +69,29 @@ Description=Enable to use multiple processes to render multiple frames simultane
 Required=false
 DisableIfBlank=true
 
+[MultiFrameRendering]
+Type=enum
+Items=Default;ON;OFF
+Label=Multi-Frame Rendering
+Category=After Effects
+CategoryOrder=10
+Index=55
+Description=Default uses the worker's After Effects preference. ON or OFF passes -mfr to aerender.
+Required=false
+DisableIfBlank=true
+
+[MultiFrameRenderingMaxCPU]
+Type=integer
+Minimum=1
+Maximum=100
+Label=MFR Max CPU %
+Category=After Effects
+CategoryOrder=10
+Index=56
+Description=Maximum CPU percentage for Multi-Frame Rendering. Ignored unless Multi-Frame Rendering is ON.
+Required=false
+DisableIfBlank=true
+
 [IgnoreMissingLayerDependenciesErrors]
 Type=boolean
 Label=Ignore Missing Layer Dependencies
