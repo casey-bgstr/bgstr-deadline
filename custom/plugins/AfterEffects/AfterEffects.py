@@ -306,14 +306,14 @@ class AfterEffectsPlugin( DeadlinePlugin ):
             self.LogInfo( "Multi-Frame Rendering: " + mfrMode + ( " at " + str( mfrCpu ) + "% CPU" if mfrMode == "ON" else "" ) )
             renderarguments += " -mfr " + mfrMode + " " + str( mfrCpu )
         
-        continueOnMissingFootage = self.GetBooleanPluginInfoEntryWithDefault( "ContinueOnMissingFootage", False )
-        if version >= 9 and continueOnMissingFootage:
+        failOnMissingFootage = self.GetFailFlag( "FailOnMissingFootage", "ContinueOnMissingFootage", True )
+        if version >= 9 and not failOnMissingFootage:
             self.LogInfo( "Continuing on missing footage" )
             renderarguments = renderarguments + " -continueOnMissingFootage"
         
-        if self.GetBooleanPluginInfoEntryWithDefault( "IgnoreMissingEffectReferencesErrors", False ):
+        if not self.GetFailFlag( "FailOnMissingEffects", "IgnoreMissingEffectReferencesErrors", True ):
             self.LogInfo( "Ignoring missing effect reference errors" )
-        if self.GetBooleanPluginInfoEntryWithDefault( "IgnoreMissingLayerDependenciesErrors", False ):
+        if not self.GetFailFlag( "FailOnMissingLayerDependencies", "IgnoreMissingLayerDependenciesErrors", True ):
             self.LogInfo( "Ignoring missing layer dependency errors" )
         if self.GetBooleanPluginInfoEntryWithDefault( "FailOnWarnings", False ):
             self.LogInfo( "Failing on warning messages" )
@@ -622,6 +622,14 @@ class AfterEffectsPlugin( DeadlinePlugin ):
     def HandleStdoutFormat( self ):
         self.FailAERender( "After Effects tried to change output file formats. Cancelling task to avoid unusable output." )
 
+    def GetFailFlag( self, newKey, legacyIgnoreKey, default ):
+        # New "FailOn*" key wins; otherwise invert the legacy "Ignore/Continue" key so queued jobs keep working
+        if self.GetPluginInfoEntryWithDefault( newKey, "" ) != "":
+            return self.GetBooleanPluginInfoEntry( newKey )
+        if self.GetPluginInfoEntryWithDefault( legacyIgnoreKey, "" ) != "":
+            return not self.GetBooleanPluginInfoEntry( legacyIgnoreKey )
+        return default
+
     def HandleRenderVersion( self ):
         renderVersion = self.GetRegexMatch( 1 )
         SubmittedFromVersion = self.GetPluginInfoEntryWithDefault( "SubmittedFromVersion", "" )
@@ -632,7 +640,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
 
 
     def HandleStdoutInfo( self ):
-        if not self.GetBooleanPluginInfoEntryWithDefault( "IgnoreMissingEffectReferencesErrors", False ):
+        if self.GetFailFlag( "FailOnMissingEffects", "IgnoreMissingEffectReferencesErrors", True ):
             self.FailAERender( self.GetRegexMatch(0) )
 
     def HandleMissingLayerDependencies( self ):
@@ -643,7 +651,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         This error message appears across multiple lines, so we must delay the failure so we can grab what is actually wrong.
 
         """
-        if not self.GetBooleanPluginInfoEntryWithDefault( "IgnoreMissingLayerDependenciesErrors", False ):
+        if self.GetFailFlag( "FailOnMissingLayerDependencies", "IgnoreMissingLayerDependenciesErrors", True ):
             #only add the failLaterHandlers if they have not been added
             if not self.DelayedFailure:
                 self.AddStdoutHandlerCallback( "PROGRESS:.*" ).HandleCallback += self.HandleFailLaterNoMessage
