@@ -54,6 +54,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         # Set the plugin specific settings.
         self.SingleFramesOnly = False
         self.PluginType = PluginType.Simple
+        self.LogInfo( "BGSTR Custom After Effects Script" )
         version = self.GetFloatPluginInfoEntry( "Version" )
         
         # Set the process specific settings.
@@ -296,6 +297,14 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         multiProcessString = self.GetBooleanPluginInfoEntryWithDefault( "MultiProcess", False )
         if multiProcessString:
             renderarguments = renderarguments + " -mp"
+        
+        # BGSTR: per-job Multi-Frame Rendering (AE 22+). Anything other than ON/OFF = use worker's AE preference.
+        mfrMode = self.GetPluginInfoEntryWithDefault( "MultiFrameRendering", "" ).strip().upper()
+        if version >= 22 and mfrMode in ( "ON", "OFF" ):
+            mfrCpu = self.GetIntegerPluginInfoEntryWithDefault( "MultiFrameRenderingMaxCPU", 100 )
+            mfrCpu = max( 1, min( 100, mfrCpu ) )
+            self.LogInfo( "Multi-Frame Rendering: " + mfrMode + ( " at " + str( mfrCpu ) + "% CPU" if mfrMode == "ON" else "" ) )
+            renderarguments += " -mfr " + mfrMode + " " + str( mfrCpu )
         
         continueOnMissingFootage = self.GetBooleanPluginInfoEntryWithDefault( "ContinueOnMissingFootage", False )
         if version >= 9 and continueOnMissingFootage:
