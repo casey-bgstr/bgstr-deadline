@@ -421,6 +421,8 @@
     var initFailEffects = parseBool(getIniSetting("FailOnMissingEffects", "true"));
     var initFailFonts   = parseBool(getIniSetting("FailOnMissingFonts",   "true"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
+    var initMfrEnabled      = parseBool(getIniSetting("MFREnabled", "true"));
+    var initMfrCpu          = clampValue(parseInt(getIniSetting("MFRMaxCPU", "100")), 1, 100);
 
     // OnJobComplete hardcoded; SeqMode always Multi Machine (use Machine Limit to constrain)
     var initOnJobComplete   = "Nothing";
@@ -554,7 +556,7 @@
             suffix:    "_Notch"
         },
         {
-            label:     "HAPQ",
+            label:     "HAP-Q",
             engine:    "ffmpeg",
             ext:       "mov",
             codecArgs: "-c:v hap -format hap_q -pix_fmt rgba",
@@ -1573,6 +1575,47 @@ var nameRow = makeRow(jobP);
         setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
     };
 
+    // ── Multi-Frame Rendering ────────────────────────────────────────────────
+
+    var mfrP = settingsTab.add("panel", undefined, "");
+    mfrP.orientation   = "row";
+    mfrP.alignChildren = ["left", "center"];
+    mfrP.margins       = 12;
+    mfrP.spacing       = 10;
+
+    var cbMfr = mfrP.add("checkbox", undefined, "Multi-frame rendering");
+    cbMfr.value   = initMfrEnabled;
+    cbMfr.helpTip = "On: After Effects renders multiple frames simultaneously.\nOff: After Effects renders one frame at a time.";
+
+    // Right-aligned CPU group
+    var mfrCpuGrp = mfrP.add("group");
+    mfrCpuGrp.orientation   = "row";
+    mfrCpuGrp.alignChildren = ["left", "center"];
+    mfrCpuGrp.alignment     = ["right", "center"];
+    mfrCpuGrp.spacing       = 6;
+
+    var etMfrCpu = mfrCpuGrp.add("edittext", undefined, initMfrCpu + "");
+    etMfrCpu.size    = [40, 20];
+    etMfrCpu.helpTip = "Maximum CPU % for multi-frame rendering (1-100).\nLower it for large, heavy comps or if stability is a concern.";
+    var stMfrCpu = mfrCpuGrp.add("statictext", undefined, "% CPU");
+
+    function updateMfrState() {
+        etMfrCpu.enabled = cbMfr.value;
+        stMfrCpu.enabled = cbMfr.value;
+    }
+    updateMfrState();
+
+    cbMfr.onClick = function() {
+        initMfrEnabled = cbMfr.value;
+        updateMfrState();
+        setIniSetting("MFREnabled", toBooleanString(initMfrEnabled));
+    };
+    etMfrCpu.onChange = function() {
+        initMfrCpu = clampValue(parseInt(this.text), 1, 100);
+        this.text  = initMfrCpu + "";
+        setIniSetting("MFRMaxCPU", initMfrCpu + "");
+    };
+
     // ── Fail on Missing ──────────────────────────────────────────────────────
 
     var failP = settingsTab.add("panel", undefined, "Fail on Missing");
@@ -2010,18 +2053,13 @@ var nameRow = makeRow(jobP);
             }
             pi.writeln("Version="             + aeVer);
             pi.writeln("SubmittedFromVersion=" + app.version);
-            pi.writeln("MultiProcess=false");
-            if (parseInt(aeVer) > 8)
-                pi.writeln("ContinueOnMissingFootage=" + toBooleanString(!initFailFootage));
-            pi.writeln("MemoryManagement=false");
-            pi.writeln("ImageCachePercentage=100");
-            pi.writeln("MaxMemoryPercentage=100");
-            pi.writeln("IgnoreMissingLayerDependenciesErrors=false");
-            pi.writeln("IgnoreMissingEffectReferencesErrors=" + toBooleanString(!initFailEffects));
+            pi.writeln("MultiFrameRendering="       + (initMfrEnabled ? "ON" : "OFF"));
+            pi.writeln("MultiFrameRenderingMaxCPU=" + initMfrCpu);
+            pi.writeln("FailOnMissingFootage="           + toBooleanString(initFailFootage));
+            pi.writeln("FailOnMissingEffects="           + toBooleanString(initFailEffects));
+            pi.writeln("FailOnMissingFonts="             + toBooleanString(initFailFonts));
+            pi.writeln("FailOnMissingLayerDependencies=true");
             pi.writeln("FailOnWarnings=false");
-            pi.writeln("FailOnMissingFonts=" + toBooleanString(initFailFonts));
-            pi.writeln("OverrideFailOnExistingAEProcess=false");
-            pi.writeln("FailOnExistingAEProcess=false");
             if (!d.isMmr) {
                 pi.writeln("MinFileSize=0");
                 pi.writeln("DeleteFilesUnderMinSize=false");
