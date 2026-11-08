@@ -1,0 +1,9 @@
+[State]
+Type=Enum
+Items=Global Enabled;Opt-In;Disabled
+Category=Options
+CategoryOrder=0
+Index=0
+Label=State
+Default=Disabled
+Description=Global Enabled sets Department on every submitted job. Opt-In applies only to jobs that opt in. Disabled turns the plugin off.
