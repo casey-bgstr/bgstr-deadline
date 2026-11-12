@@ -1,0 +1,14 @@
+[State]
+Type=Enum
+Items=Global Enabled;Opt-In;Disabled
+Label=State
+Default=Global Enabled
+Description=How this event plugin should respond to events. If Global, all jobs and Workers will trigger the events for this plugin. If Opt-In, jobs and Workers can choose to trigger the events for this plugin. If Disabled, no events are triggered for this plugin.
+
+[RescanMinutes]
+Type=integer
+Minimum=1
+Maximum=1440
+Label=Rescan minutes
+Default=30
+Description=On idle / job start, rescan only if the worker's manifest is older than this. Worker start always rescans.
