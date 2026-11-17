@@ -36,10 +36,16 @@
 //           all encode jobs in a second call. Eliminates the ~1.5s-per-job overhead.
 //           Removed -GetSlaveNamesInPool pool query (another process spawn); task
 //           count now falls back to DEFAULT_TASK_COUNT when no limit/allowlist is set.
+// v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render
 // v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render.
 // v1.97   — FFmpeg Post-Renders sent to ffmpeg pool, not ae. Fixed error with date template tokens in folder creation.
 //v1.98 - Added HAP encoders
 //v1.99 - Post-render Resolution dropdown (Full/Half/Third/Quarter) for proxies/previews. "Add audio" rename.
+//v1.99.04 - Add MFR capability
+//v1.99.05 - Settings > 3rd Party Effects: "Scan on submission" + "Scan project" check which AE-pool workers have
+//           the queued items' 3rd-party effects (AEPluginInventory manifests); can set them as the machine list.
+//           Machine list now applies to AE render jobs only; post-render (FFmpeg/NotchLC) jobs ignore it.
+//           MFR panel hidden (SHOW_MFR_PANEL); render jobs always submit MFR ON at 90% CPU.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -57,7 +63,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.99";
+    var SCRIPT_VERSION = "v1.99.05";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -431,9 +437,14 @@
     var initFailFootage = parseBool(getIniSetting("FailOnMissingFootage", "true"));
     var initFailEffects = parseBool(getIniSetting("FailOnMissingEffects", "true"));
     var initFailFonts   = parseBool(getIniSetting("FailOnMissingFonts",   "true"));
+    var initScanPlugins = parseBool(getIniSetting("ScanPluginsOnSubmit",  "true"));
     var initWorkerLimit     = clampValue(parseInt(getIniSetting("WorkerLimit",    "0")), 0, 999);
     var initMfrEnabled      = parseBool(getIniSetting("MFREnabled", "true"));
     var initMfrCpu          = clampValue(parseInt(getIniSetting("MFRMaxCPU", "100")), 1, 100);
+    // MFR panel hidden: fixed values, INI ignored. Set SHOW_MFR_PANEL = true to bring the panel back.
+    // Artists can still change MFR per job in Deadline Monitor (the keys are always written).
+    var SHOW_MFR_PANEL      = false;
+    if (!SHOW_MFR_PANEL) { initMfrEnabled = true; initMfrCpu = 90; }
 
     // OnJobComplete hardcoded; SeqMode always Multi Machine (use Machine Limit to constrain)
     var initOnJobComplete   = "Nothing";
@@ -980,6 +991,357 @@
             });
         }
         return items;
+    }
+
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // ██  3RD-PARTY EFFECTS CHECK (from AE_Plugin_Check v2.0)
+    // ══════════════════════════════════════════════════════════════════════════
+    // Reads the per-worker manifests published by the AEPluginInventory event plugin
+    // (<repo>/custom/AEPluginInventory/manifests/<Worker>.json; only AE-pool workers publish them).
+    // Text-searches each manifest for the queued items' effect match names, scoped to
+    // "AE <this AE version>" + MediaCore. No Deadline calls.
+
+    var MANIFEST_DIR_WIN = "\\\\10.20.1.5\\DeadlineRepository\\custom\\AEPluginInventory\\manifests";
+    var MANIFEST_DIR_MAC = "/Volumes/DeadlineRepository/custom/AEPluginInventory/manifests";   // check mount name
+    var SKIP_PREFIX = "ADBE ";    // Adobe built-ins; never in the manifests
+    var PC_TITLE    = "AE Plugin Check";
+
+    var isMac = (system.osName == "MacOS");
+
+    // "2026" from the running AE's install folder (handles e.g. "2026 (Beta)"); falls back to app.version
+    function aeVersionLabel() {
+        var m = String(Folder.appPackage.fsName).match(/Adobe After Effects ([^\\\/]+?)(\.app)?(?=[\\\/]|$)/);
+        if (m) return m[1];
+        return String(2000 + parseInt(app.version, 10));
+    }
+
+    function readText(file) {
+        file.encoding = "UTF-8";
+        if (!file.open("r")) return null;
+        var text = file.read();
+        file.close();
+        return text;
+    }
+
+    // Same escaping as Python json.dumps (ensure_ascii), so the needle matches the file text
+    function jsonEscape(s) {
+        var out = "";
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charAt(i), code = s.charCodeAt(i);
+            if (c == "\\" || c == "\"") out += "\\" + c;
+            else if (code > 126) out += "\\u" + ("000" + code.toString(16)).slice(-4);
+            else out += c;
+        }
+        return out;
+    }
+
+    function scanComp(comp, result, visited, names) {
+        if (visited[comp.id]) return;
+        visited[comp.id] = true;
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i);
+            var src = null;
+            try { src = layer.source; } catch (e) {}   // cameras / lights have no source
+            if (src instanceof CompItem) scanComp(src, result, visited, names);
+
+            var parade = layer.property("ADBE Effect Parade");
+            if (!parade) continue;
+            for (var j = 1; j <= parade.numProperties; j++) {
+                var eff = parade.property(j);
+                var mn = eff.matchName;
+                if (mn.indexOf(SKIP_PREFIX) == 0 || result.found.hasOwnProperty(mn)) continue;
+                result.found[mn] = names[mn] || eff.name;
+                result.order.push(mn);
+            }
+        }
+    }
+
+    function collectEffects() {
+        var names = {};
+        var fx = app.effects;   // AE re-enumerates every installed effect on each app.effects access: read once
+        for (var k = 0; k < fx.length; k++) names[fx[k].matchName] = fx[k].displayName;
+
+        var rq = app.project.renderQueue;
+        var result = { queued: 0, found: {}, order: [] };
+        var visited = {};
+        for (var i = 1; i <= rq.numItems; i++) {
+            var item = rq.item(i);
+            if (item.status !== RQItemStatus.QUEUED) continue;
+            result.queued++;
+            scanComp(item.comp, result, visited, names);
+        }
+        return result;
+    }
+
+    // Group of the plugins[] entry containing pos. json.dumps(indent=1) puts every entry on its own
+    // "  {" ... "  }" lines with "group" at 3 spaces, whatever the key order (Python 2 Mac workers).
+    function groupAt(text, pos) {
+        var start = text.lastIndexOf("\n  {", pos);
+        var end = text.indexOf("\n  }", pos);
+        if (start < 0 || end < 0) return "";
+        var m = text.substring(start, end).match(/\n   "group": "([^"]*)"/);
+        return m ? m[1] : "";
+    }
+
+    function hasAEVersion(text, ver) {
+        var m = text.match(/"ae_versions": \[([^\]]*)\]/);
+        return !!m && m[1].indexOf("\"" + jsonEscape(ver) + "\"") >= 0;
+    }
+
+    // -> { state: "ok" | "noae" | "nodata", set: {match: true} } ; all: needles found in any group
+    function workerInventory(text, scope, needles, all) {
+        if (text === null) return { state: "nodata", set: {} };
+        var set = {};
+        for (var n = 0; n < needles.length; n++) {
+            var mn = needles[n], key = "\"match\": \"" + jsonEscape(mn) + "\"";
+            var pos = text.indexOf(key);
+            while (pos >= 0) {
+                all[mn] = true;
+                var g = groupAt(text, pos);
+                if (g == scope || g == "MediaCore") { set[mn] = true; break; }
+                pos = text.indexOf(key, pos + key.length);
+            }
+        }
+        return { state: hasAEVersion(text, scope.substring(3)) ? "ok" : "noae", set: set };
+    }
+
+    function analyze() {
+        var effects = collectEffects();
+        if (effects.queued == 0) throw new Error("No queued items in the render queue.");
+
+        var dir = new Folder(isMac ? MANIFEST_DIR_MAC : MANIFEST_DIR_WIN);
+        if (!dir.exists) throw new Error("Manifest folder not found: " + dir.fsName);
+        var files = dir.getFiles("*.json");
+        if (files.length == 0) throw new Error("No manifests in " + dir.fsName);
+        files.sort(function(a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
+
+        var ver = aeVersionLabel(), scope = "AE " + ver;
+        var all = {}, inv = [], workers = [];
+        for (var i = 0; i < files.length; i++) {
+            if (!(files[i] instanceof File) || files[i].name.indexOf("._") == 0) continue;   // macOS AppleDouble
+            workers.push(decodeURI(files[i].name).replace(/\.json$/i, ""));   // file name = worker name
+            inv.push(workerInventory(readText(files[i]), scope, effects.order, all));
+        }
+
+        // Effects in no manifest at all are not inventoried (Adobe-bundled) and don't count against workers
+        var tracked = [], untracked = [];
+        for (var e = 0; e < effects.order.length; e++)
+            (all[effects.order[e]] ? tracked : untracked).push(effects.order[e]);
+
+        var rows = [];
+        for (var w = 0; w < workers.length; w++) {
+            var missing = [];
+            if (inv[w].state == "ok")
+                for (var t = 0; t < tracked.length; t++)
+                    if (!inv[w].set[tracked[t]]) missing.push(effects.found[tracked[t]]);
+            rows.push({ name: workers[w], state: inv[w].state, missing: missing, set: inv[w].set });
+        }
+
+        return { ver: ver, effects: effects, tracked: tracked, untracked: untracked, workers: rows, inv: inv };
+    }
+
+    function workerRank(r) {
+        if (r.state == "nodata") return 100000;
+        if (r.state == "noae") return 50000;
+        return r.missing.length;
+    }
+
+    function sortedNames(names) {
+        var out = names.slice(0);
+        out.sort(function(a, b) {
+            var x = a.toLowerCase(), y = b.toLowerCase();
+            return x < y ? -1 : (x > y ? 1 : 0);
+        });
+        return out;
+    }
+
+    function buildReport(res) {
+        var rows = res.workers.slice(0);
+        rows.sort(function(a, b) {
+            var d = workerRank(a) - workerRank(b);
+            return d != 0 ? d : (a.name < b.name ? -1 : (a.name > b.name ? 1 : 0));
+        });
+
+        var effects = [];
+        for (var e = 0; e < res.tracked.length; e++) effects.push(res.effects.found[res.tracked[e]]);
+
+        var safe = [], bad = [], missing = [];
+        for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            if (r.state == "ok" && r.missing.length == 0) { safe.push(r.name); continue; }
+            bad.push(r.name);
+            missing.push({ name: r.name, detail: r.state == "nodata" ? "No inventory"
+                : r.state == "noae" ? "No AE " + res.ver
+                : sortedNames(r.missing).join(", ") });
+        }
+        return { effects: sortedNames(effects), safe: safe, bad: bad, missing: missing };
+    }
+
+    // Breaks a ", "-separated string into lines of at most PC_WRAP characters (ScriptUI statictext doesn't wrap)
+    var PC_WRAP = 80;
+    function wrapList(line) {
+        var parts = line.split(", "), out = [], cur = "";
+        for (var i = 0; i < parts.length; i++) {
+            var piece = parts[i] + (i < parts.length - 1 ? "," : "");
+            if (cur != "" && (cur + " " + piece).length > PC_WRAP) { out.push(cur); cur = piece; }
+            else cur = (cur == "" ? piece : cur + " " + piece);
+        }
+        out.push(cur);
+        return out;
+    }
+
+    var PC_GREEN = [0.2, 0.8, 0.4];
+    var PC_RED   = [1.0, 0.3, 0.3];
+    var PC_DIM   = [0.9, 0.5, 0.5];
+
+    // Report dialog: bold colored section headers, indented lists, custom buttons (left to right).
+    // Returns the clicked label, "" if closed.
+    function pluginDialog(report, question, buttons) {
+        var dlg = new Window("dialog", PC_TITLE);
+        dlg.orientation   = "column";
+        dlg.alignChildren = ["fill", "top"];
+        dlg.margins       = 16;
+        dlg.spacing       = 14;
+
+        function tint(st, rgb) {
+            st.graphics.foregroundColor = st.graphics.newPen(st.graphics.PenType.SOLID_COLOR, rgb, 1);
+        }
+        function section(title, rgb) {
+            var g = dlg.add("group");
+            g.orientation   = "column";
+            g.alignChildren = ["left", "top"];
+            g.spacing       = 4;
+            var st = g.add("statictext", undefined, title);
+            st.graphics.font = ScriptUI.newFont(st.graphics.font.name, "BOLD", st.graphics.font.size);
+            if (rgb) tint(st, rgb);
+            var list = g.add("group");
+            list.orientation   = "column";
+            list.alignChildren = ["left", "top"];
+            list.margins       = [14, 0, 0, 0];   // indent under the header
+            list.spacing       = 2;
+            return list;
+        }
+        function plural(n) { return n + " machine" + (n == 1 ? "" : "s"); }
+
+        var i, lines;
+
+        // Effects
+        var fxList = section("3rd-Party Effects in queued items:");
+        lines = wrapList(report.effects.join(", "));
+        for (i = 0; i < lines.length; i++) fxList.add("statictext", undefined, lines[i]);
+
+        // Machines with all effects: one per line
+        var nSafe = report.safe.length;
+        var safeList = section(plural(nSafe) + " with all effects installed" + (nSafe ? ":" : ""),
+                               nSafe ? PC_GREEN : PC_RED);
+        for (i = 0; i < nSafe; i++) safeList.add("statictext", undefined, report.safe[i]);
+
+        // Machines missing effects: name column + what's missing
+        if (report.missing.length) {
+            var badList = section(plural(report.missing.length) + " missing effects:", PC_RED);
+            var nameSts = [], nameW = 0;
+            for (i = 0; i < report.missing.length; i++) {
+                var row = badList.add("group");
+                row.orientation   = "row";
+                row.alignChildren = ["left", "top"];
+                row.spacing       = 12;
+                var stName = row.add("statictext", undefined, report.missing[i].name);
+                nameSts.push(stName);
+                nameW = Math.max(nameW, stName.graphics.measureString(stName.text)[0]);
+                var detail = row.add("group");
+                detail.orientation   = "column";
+                detail.alignChildren = ["left", "top"];
+                detail.spacing       = 2;
+                lines = wrapList(report.missing[i].detail);
+                for (var k = 0; k < lines.length; k++) tint(detail.add("statictext", undefined, lines[k]), PC_DIM);
+            }
+            for (i = 0; i < nameSts.length; i++) nameSts[i].preferredSize.width = nameW + 4;   // aligned column
+        }
+
+        // Question
+        if (question) {
+            var stQ = dlg.add("statictext", undefined, question);
+            stQ.graphics.font = ScriptUI.newFont(stQ.graphics.font.name, "BOLD", stQ.graphics.font.size);
+        }
+
+        var btnRow = dlg.add("group");
+        btnRow.orientation = "row";
+        btnRow.alignment   = ["right", "bottom"];
+        btnRow.spacing     = 8;
+
+        var choice = "";
+        function makeHandler(label) { return function() { choice = label; dlg.close(); }; }
+        for (var b = 0; b < buttons.length; b++) {
+            var props = (b == 0) ? { name: "ok" } : (buttons[b] == "Cancel" ? { name: "cancel" } : undefined);
+            var btn = btnRow.add("button", undefined, buttons[b], props);
+            btn.onClick = makeHandler(buttons[b]);
+        }
+
+        dlg.center();
+        dlg.show();
+        return choice;
+    }
+
+    // Does the current machine list already keep the job off every bad machine?
+    // Allow list: non-empty and only safe machines. Deny list: contains every bad machine.
+    function machineListCovers(report) {
+        var list = {}, count = 0;
+        var parts = etMachList.text.split(",");
+        for (var i = 0; i < parts.length; i++) {
+            var n = trim(parts[i]).toLowerCase();
+            if (n != "" && !list[n]) { list[n] = true; count++; }
+        }
+        var k;
+        if (cbDenyList.value) {
+            for (k = 0; k < report.bad.length; k++)
+                if (!list[report.bad[k].toLowerCase()]) return false;
+            return true;
+        }
+        if (count == 0) return report.bad.length == 0;   // empty allow list = every AE machine
+        var safeSet = {};
+        for (k = 0; k < report.safe.length; k++) safeSet[report.safe[k].toLowerCase()] = true;
+        for (var name in list)
+            if (list.hasOwnProperty(name) && !safeSet[name]) return false;
+        return true;
+    }
+
+    // Sets the safe machines as the allow list (also clears the deny-list flag)
+    function applySafeMachineList(safe) {
+        etMachList.text = safe.join(",");
+        // ScriptUI doesn't fire onChange on programmatic .text assignment
+        initMachineList = etMachList.text;
+        setIniSetting("MachineList", initMachineList);
+        cbDenyList.value = false;
+        initIsBlacklist  = false;
+        setIniSetting("IsBlacklist", toBooleanString(initIsBlacklist));
+    }
+
+    // isSubmit: true from submitMain (returns false to cancel the submit), false from "Scan project".
+    // Throws on error; the submit path catches and fails open.
+    function checkPlugins(isSubmit) {
+        var res = analyze();
+        if (res.tracked.length == 0) {
+            if (!isSubmit) alert("No third-party effects in the queued items.", PC_TITLE);
+            return true;
+        }
+        var report = buildReport(res);
+        var choice;
+        if (report.safe.length == 0) {
+            // Nothing to update to
+            if (!isSubmit) { pluginDialog(report, "", ["OK"]); return true; }
+            return pluginDialog(report, "", ["Submit without Updating", "Cancel"]) == "Submit without Updating";
+        }
+        if (isSubmit && machineListCovers(report)) return true;
+        if (isSubmit) {
+            choice = pluginDialog(report, "Update machine list and submit?",
+                                  ["Update and Submit", "Submit without Updating", "Cancel"]);
+            if (choice == "Update and Submit") applySafeMachineList(report.safe);
+            return choice == "Update and Submit" || choice == "Submit without Updating";
+        }
+        if (pluginDialog(report, "Update machine list?", ["Update Machines", "Cancel"]) == "Update Machines")
+            applySafeMachineList(report.safe);
+        return true;
     }
 
 
@@ -1586,46 +1948,74 @@ var nameRow = makeRow(jobP);
         setIniSetting("SubmitSuspended", toBooleanString(initSubmitSuspended));
     };
 
+    // ── 3rd Party Effects ────────────────────────────────────────────────────
+
+    var fxScanP = settingsTab.add("panel", undefined, "3rd Party Effects");
+    fxScanP.orientation   = "row";
+    fxScanP.alignChildren = ["left", "center"];
+    fxScanP.margins       = 12;
+    fxScanP.spacing       = 10;
+
+    var cbScanPlugins = fxScanP.add("checkbox", undefined, "Scan on submission");
+    cbScanPlugins.value   = initScanPlugins;
+    cbScanPlugins.helpTip = "On submit, scan project for 3rd party effects and compare with workers on Deadline.";
+    cbScanPlugins.onClick = function() {
+        initScanPlugins = cbScanPlugins.value;
+        setIniSetting("ScanPluginsOnSubmit", toBooleanString(initScanPlugins));
+    };
+
+    var btnScanProject = fxScanP.add("button", undefined, "Scan Project");
+    btnScanProject.alignment = ["right", "center"];
+    btnScanProject.helpTip   = "Scan project for 3rd party effects.";
+    btnScanProject.onClick   = function() {
+        if (!app.project) { alert("No project is open.", PC_TITLE); return; }
+        try { checkPlugins(false); } catch (e) {
+            alert("Error: " + e.message + "\nLine: " + e.line, PC_TITLE);
+        }
+    };
+
     // ── Multi-Frame Rendering ────────────────────────────────────────────────
 
-    var mfrP = settingsTab.add("panel", undefined, "");
-    mfrP.orientation   = "row";
-    mfrP.alignChildren = ["left", "center"];
-    mfrP.margins       = 12;
-    mfrP.spacing       = 10;
+    if (SHOW_MFR_PANEL) {
+        var mfrP = settingsTab.add("panel", undefined, "");
+        mfrP.orientation   = "row";
+        mfrP.alignChildren = ["left", "center"];
+        mfrP.margins       = 12;
+        mfrP.spacing       = 10;
 
-    var cbMfr = mfrP.add("checkbox", undefined, "Multi-frame rendering");
-    cbMfr.value   = initMfrEnabled;
-    cbMfr.helpTip = "On: After Effects renders multiple frames simultaneously.\nOff: After Effects renders one frame at a time.";
+        var cbMfr = mfrP.add("checkbox", undefined, "Multi-frame rendering");
+        cbMfr.value   = initMfrEnabled;
+        cbMfr.helpTip = "On: After Effects renders multiple frames simultaneously.\nOff: After Effects renders one frame at a time.";
 
-    // Right-aligned CPU group
-    var mfrCpuGrp = mfrP.add("group");
-    mfrCpuGrp.orientation   = "row";
-    mfrCpuGrp.alignChildren = ["left", "center"];
-    mfrCpuGrp.alignment     = ["right", "center"];
-    mfrCpuGrp.spacing       = 6;
+        // Right-aligned CPU group
+        var mfrCpuGrp = mfrP.add("group");
+        mfrCpuGrp.orientation   = "row";
+        mfrCpuGrp.alignChildren = ["left", "center"];
+        mfrCpuGrp.alignment     = ["right", "center"];
+        mfrCpuGrp.spacing       = 6;
 
-    var etMfrCpu = mfrCpuGrp.add("edittext", undefined, initMfrCpu + "");
-    etMfrCpu.size    = [40, 20];
-    etMfrCpu.helpTip = "Maximum CPU % for multi-frame rendering (1-100).\nLower it for large, heavy comps or if stability is a concern.";
-    var stMfrCpu = mfrCpuGrp.add("statictext", undefined, "% CPU");
+        var etMfrCpu = mfrCpuGrp.add("edittext", undefined, initMfrCpu + "");
+        etMfrCpu.size    = [40, 20];
+        etMfrCpu.helpTip = "Maximum CPU % for multi-frame rendering (1-100).\nLower it for large, heavy comps or if stability is a concern.";
+        var stMfrCpu = mfrCpuGrp.add("statictext", undefined, "% CPU");
 
-    function updateMfrState() {
-        etMfrCpu.enabled = cbMfr.value;
-        stMfrCpu.enabled = cbMfr.value;
-    }
-    updateMfrState();
-
-    cbMfr.onClick = function() {
-        initMfrEnabled = cbMfr.value;
+        function updateMfrState() {
+            etMfrCpu.enabled = cbMfr.value;
+            stMfrCpu.enabled = cbMfr.value;
+        }
         updateMfrState();
-        setIniSetting("MFREnabled", toBooleanString(initMfrEnabled));
-    };
-    etMfrCpu.onChange = function() {
-        initMfrCpu = clampValue(parseInt(this.text), 1, 100);
-        this.text  = initMfrCpu + "";
-        setIniSetting("MFRMaxCPU", initMfrCpu + "");
-    };
+
+        cbMfr.onClick = function() {
+            initMfrEnabled = cbMfr.value;
+            updateMfrState();
+            setIniSetting("MFREnabled", toBooleanString(initMfrEnabled));
+        };
+        etMfrCpu.onChange = function() {
+            initMfrCpu = clampValue(parseInt(this.text), 1, 100);
+            this.text  = initMfrCpu + "";
+            setIniSetting("MFRMaxCPU", initMfrCpu + "");
+        };
+    }
 
     // ── Fail on Missing ──────────────────────────────────────────────────────
 
@@ -1725,7 +2115,7 @@ var nameRow = makeRow(jobP);
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+        // No Allowlist/Denylist: the machine list applies to aerender jobs only
         var outFwd       = info.outputFile;
         var lastSlashEnc = outFwd.lastIndexOf("/");
         var encOutDir    = lastSlashEnc >= 0 ? outFwd.substring(0, lastSlashEnc)  : outFwd;
@@ -1808,7 +2198,7 @@ var nameRow = makeRow(jobP);
         si.writeln("ConcurrentTasks=1");
         si.writeln("JobDependencies=" + jobIds);
         si.writeln("OnJobComplete="   + initOnJobComplete);
-        si.writeln(initIsBlacklist ? "Denylist=" + initMachineList : "Allowlist=" + initMachineList);
+        // No Allowlist/Denylist: the machine list applies to aerender jobs only
         // OutputDirectory0/OutputFilename0 for Explore Output in Deadline Monitor
         var outFwd       = info.outputFile.replace(/\\/g, "/");
         var lastSlashEnc = outFwd.lastIndexOf("/");
@@ -1896,6 +2286,14 @@ var nameRow = makeRow(jobP);
                 setStatus("Cannot connect to Deadline: " + e.message, "error");
                 return;
             }
+        }
+
+        // 3rd-party effects check. Runs before detectTaskCount() so a machine list set here
+        // also sizes the MMR task count. Fails open: an error never blocks the submit.
+        if (initScanPlugins) {
+            var fxScanOK = true;
+            try { fxScanOK = checkPlugins(true); } catch (fxScanErr) {}
+            if (!fxScanOK) return;
         }
 
         // Auto-detect task count
