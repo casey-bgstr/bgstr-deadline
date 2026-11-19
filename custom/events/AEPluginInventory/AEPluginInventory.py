@@ -2,11 +2,13 @@
 AEPluginInventory.py - Deadline event plugin (worker side), self-contained
 Install: <repo>/custom/events/AEPluginInventory/AEPluginInventory.py (+ AEPluginInventory.param)
 
-Each Worker publishes its third-party AE / MediaCore / OFX plugin inventory to
+Each Worker publishes its third-party AE / MediaCore / OFX plugin inventory (plus J:/Z:/R: drive
+status) to
 <repo>/custom/AEPluginInventory/manifests/<Worker>.json, which the
 ScanForPluginDifferences Monitor script reads and compares instantly.
   - Worker started               : always rescans
   - Worker idle / starting a job : rescans only if the inventory is older than RescanMinutes
+  - Only Workers in the pools listed in the "Pools" config entry (default "ae"; blank = all Workers)
 Scanner code is identical to the copy embedded in ScanForPluginDifferences.py (keep in sync).
 Deadline 10.1 (Python 3). Windows + macOS.
 """
@@ -17,6 +19,7 @@ import json
 import os
 import platform
 import re
+import struct
 import sys
 import tempfile
 import time
@@ -67,7 +70,20 @@ class AEPluginInventoryListener(DeadlineEventListener):
             open(stamp, "a").close()
             os.utime(stamp, None)
         except Exception:
-            return  # can't throttle -> don't scan at all rather than risk scanning every poll
+            # can't throttle -> don't scan at all rather than risk scanning every poll (logged: was silent)
+            self.LogWarning("AEPluginInventory: skipped - cannot write throttle stamp %s\n%s"
+                            % (stamp, traceback.format_exc()))
+            return
+        # Pool filter: membership read live each time, so a Worker added to the pool scans at its next window
+        wanted = [p.strip().lower() for p in self.GetConfigEntryWithDefault("Pools", "ae").split(",") if p.strip()]
+        if wanted:
+            try:
+                pools = [("%s" % p).lower() for p in (RepositoryUtils.GetSlaveSettings(slaveName, True).SlavePools or [])]
+            except Exception:
+                self.LogWarning("AEPluginInventory: skipped - pool lookup failed\n" + traceback.format_exc())
+                return
+            if not [p for p in pools if p in wanted]:
+                return
         try:
             path = manifest_path(RepositoryUtils.GetRootDirectory("custom"), slaveName)
             t0 = time.time()
@@ -76,12 +92,14 @@ class AEPluginInventoryListener(DeadlineEventListener):
             write_manifest(path, data)
             self.LogInfo("AEPluginInventory: %d third-party plugins published for %s in %.2fs -> %s"
                          % (len(data["plugins"]), slaveName, time.time() - t0, path))
+            self.LogInfo("AEPluginInventory: drives " + ", ".join(
+                ["%s %s" % (d["drive"], d["status"]) for d in data.get("drives", [])]))
         except Exception:
             self.LogWarning("AEPluginInventory: publish failed\n" + traceback.format_exc())
 
 
 # -- Inventory core (identical to the copy in ScanForPluginDifferences.py) ---
-SCHEMA = 1
+SCHEMA = 2                                                    # 2: plugins carry "pipl"
 MANIFEST_PARTS = ("AEPluginInventory", "manifests")          # under <repo>/custom
 SKIP_AE_DIRS = ("effects", "extensions", "format", "keyframe")  # Adobe's own AE plug-in folders
 PRUNE_EXTS = (".framework", ".app", ".bundle", ".plugin", ".ofx.bundle")
@@ -92,6 +110,13 @@ MAC_OFX = "/Library/OFX/Plugins"
 WIN_AE_GLOB = r"C:\Program Files\Adobe\Adobe After Effects *"
 WIN_MEDIACORE = r"C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore"
 WIN_OFX = r"C:\Program Files\Common Files\OFX\Plugins"
+
+# Shared drives each machine reports: (drive, share, Windows path, Mac mount point).
+# Checked from the scanning process, so a Worker reports what its renders can actually see.
+DRIVES = (("J:", "01_Jobs", "J:\\", "/Volumes/01_Jobs"),
+          ("Z:", "BGSTR-ENCRYPT", "Z:\\", "/Volumes/BGSTR-ENCRYPT"),
+          ("R:", "02_Assets", "R:\\", "/Volumes/02_Assets"))
+DRIVE_TIMEOUT = 5          # seconds; a dead SMB mount can block a stat for minutes
 
 
 # -- Helpers -----------------------------------------------------------------
@@ -174,11 +199,161 @@ def pe_info(path):
         return "", ""
 
 
-def add(out, group, name, path, version, vendor):
+# -- PiPL (AE's own plug-in properties: what Effect Manager shows) ----------
+PIPL_STRINGS = {"name": "name", "catg": "category", "eMNA": "match", "eURL": "url"}
+
+
+def parse_pipl(data, big_endian):
+    """One PiPL resource -> {name, category, match, url, kind, version, build, stage} (keys present
+    only when the plug-in declares them). Windows: little-endian, 4-char codes reversed, 10-byte
+    header. Mac: big-endian, 8-byte header."""
+    b = bytearray(data)
+    e = ">" if big_endian else "<"
+    o = 8 if big_endian else 10
+    out = {}
+    try:
+        count = struct.unpack(str(e + "i"), bytes(b[o - 4:o]))[0]
+        for _ in range(count):
+            code = bytes(b[o + 4:o + 8]).decode("latin-1")
+            if not big_endian:
+                code = code[::-1]
+            length = struct.unpack(str(e + "i"), bytes(b[o + 12:o + 16]))[0]
+            val = b[o + 16:o + 16 + length]
+            o += 16 + ((length + 3) & ~3)
+            if code in PIPL_STRINGS and val:
+                text = bytes(val[1:1 + val[0]]).decode("mac_roman" if big_endian else "cp1252", "replace")
+                out[PIPL_STRINGS[code]] = text.strip()
+            elif code == "kind" and len(val) == 4:
+                k = bytes(val).decode("latin-1")
+                out["kind"] = k if big_endian else k[::-1]
+            elif code == "eVER" and len(val) == 4:
+                x = struct.unpack(str(e + "I"), bytes(val))[0]
+                major = ((x >> 19) & 7) | (((x >> 26) & 15) << 3)   # high bits: versions above 7
+                out["version"] = "%d.%d.%d" % (major, (x >> 15) & 15, (x >> 11) & 15)
+                out["build"], out["stage"] = x & 0x1FF, (x >> 9) & 3
+    except Exception:
+        pass
+    return out
+
+
+def rsrc_pipls(data):
+    """Mac resource file / resource fork bytes -> [PiPL bytes]."""
+    out = []
+    try:
+        doff, moff = struct.unpack(str(">II"), bytes(data[:8]))
+        m = data[moff:]
+        tlist = struct.unpack(str(">H"), bytes(m[24:26]))[0]
+        ntypes = struct.unpack(str(">H"), bytes(m[tlist:tlist + 2]))[0] + 1
+        for i in range(ntypes):
+            t = tlist + 2 + i * 8
+            rtype = bytes(m[t:t + 4])
+            count, ref = struct.unpack(str(">HH"), bytes(m[t + 4:t + 8]))
+            if rtype != b"PiPL":
+                continue
+            for j in range(count + 1):
+                r = tlist + ref + j * 12
+                off = doff + (struct.unpack(str(">I"), bytes(m[r + 4:r + 8]))[0] & 0xFFFFFF)
+                size = struct.unpack(str(">I"), bytes(data[off:off + 4]))[0]
+                out.append(data[off + 4:off + 4 + size])
+    except Exception:
+        pass
+    return out
+
+
+def pe_pipls(path):
+    """Windows .aex -> [PiPL bytes], read from the PE resource table (plug-in is never loaded)."""
+    out = []
+    try:
+        with open(path, "rb") as fh:
+            def rd(off, n):
+                fh.seek(off)
+                return fh.read(n)
+
+            def u(fmt, off, n):
+                return struct.unpack(str(fmt), rd(off, n))
+
+            if rd(0, 2) != b"MZ":
+                return out
+            pe = u("<I", 0x3C, 4)[0]
+            if rd(pe, 4) != b"PE\0\0":
+                return out
+            nsec, optsize = u("<H", pe + 6, 2)[0], u("<H", pe + 20, 2)[0]
+            opt = pe + 24
+            rsrc_rva = u("<I", opt + (112 if u("<H", opt, 2)[0] == 0x20B else 96) + 16, 4)[0]
+            sections = []
+            for i in range(nsec):
+                vsize, va, rawsize, rawptr = u("<IIII", opt + optsize + i * 40 + 8, 16)
+                sections.append((va, max(vsize, rawsize), rawptr))
+
+            def to_off(rva):
+                for va, size, raw in sections:
+                    if va <= rva < va + size:
+                        return rva - va + raw
+                return None
+
+            base = to_off(rsrc_rva) if rsrc_rva else None
+            if base is None:
+                return out
+
+            def entries(off):
+                named, ids = u("<HH", base + off + 12, 4)
+                return [u("<II", base + off + 16 + i * 8, 8) for i in range(named + ids)]
+
+            def leaves(off, depth):
+                for _, sub in entries(off):
+                    if sub & 0x80000000:
+                        if depth < 3:
+                            for leaf in leaves(sub & 0x7FFFFFFF, depth + 1):
+                                yield leaf
+                    else:
+                        yield u("<II", base + sub, 8)    # data entry: RVA, size
+
+            for name, sub in entries(0):              # level 1: resource types
+                if not (name & 0x80000000 and sub & 0x80000000):
+                    continue                          # PiPL is a named type
+                n = name & 0x7FFFFFFF
+                if rd(base + n + 2, u("<H", base + n, 2)[0] * 2).decode("utf-16-le").upper() != "PIPL":
+                    continue
+                for rva, size in leaves(sub & 0x7FFFFFFF, 2):
+                    off = to_off(rva)
+                    if off is not None and 0 < size < 1048576:
+                        out.append(rd(off, size))
+    except Exception:
+        pass
+    return out
+
+
+def pipl_info(path, is_mac):
+    """Plug-in file / bundle -> [parsed PiPL] (one per effect it declares; [] if none)."""
+    if is_mac:
+        blobs = []
+        for r in sorted(glob.glob(os.path.join(path, "Contents", "Resources", "*.rsrc"))):
+            try:
+                with open(r, "rb") as fh:
+                    blobs += rsrc_pipls(fh.read())
+            except Exception:
+                pass
+        if not blobs:                                  # older plug-ins: the executable's resource fork
+            for exe in glob.glob(os.path.join(path, "Contents", "MacOS", "*")):
+                try:
+                    with open(os.path.join(exe, "..namedfork", "rsrc"), "rb") as fh:
+                        blobs += rsrc_pipls(fh.read())
+                except Exception:
+                    pass
+    else:
+        blobs = pe_pipls(path)
+    parsed = [parse_pipl(d, is_mac) for d in blobs]
+    return [p for p in parsed if p.get("name")]
+
+
+def add(out, group, name, path, version, vendor, pipl=None):
     # No vendor check: Adobe is excluded by folder (SKIP_AE_DIRS). SDK-template plugins
     # (e.g. ftUVPassPro) ship with a com.adobe bundle id and would be dropped.
-    out.append({"group": group, "name": name, "key": norm_key(name),
-                "version": version, "vendor": vendor, "path": path})
+    entry = {"group": group, "name": name, "key": norm_key(name),
+             "version": version, "vendor": vendor, "path": path}
+    if pipl:
+        entry["pipl"] = pipl
+    out.append(entry)
 
 
 # -- Scanners ----------------------------------------------------------------
@@ -194,7 +369,7 @@ def walk_mac(root, group, exts, skip_adobe_dirs, out):
             full = os.path.join(dirpath, d)
             if d.lower().endswith(exts):
                 version, vendor = plist_info(full)
-                add(out, group, os.path.splitext(d)[0], full, version, vendor)
+                add(out, group, os.path.splitext(d)[0], full, version, vendor, pipl_info(full, True))
             elif not d.lower().endswith(PRUNE_EXTS):
                 keep.append(d)
         dirnames[:] = keep
@@ -211,7 +386,7 @@ def walk_win(root, group, skip_adobe_dirs, out):
             if f.lower().endswith(".aex"):
                 full = os.path.join(dirpath, f)
                 version, company = pe_info(full)
-                add(out, group, os.path.splitext(f)[0], full, version, company)
+                add(out, group, os.path.splitext(f)[0], full, version, company, pipl_info(full, False))
 
 
 def scan_ofx(root, is_mac, out):
@@ -242,6 +417,39 @@ def ae_app_version(ae_dir, is_mac):
     return pe_info(os.path.join(ae_dir, "Support Files", "AfterFX.exe"))[0]
 
 
+def probe_drive(path, is_mac, res):
+    try:
+        if not os.path.isdir(path) or (is_mac and not os.path.ismount(path)):
+            # Mac: share mounted under a suffixed name (01_Jobs-1) -> path mapping misses it
+            alt = [p for p in glob.glob(path + "-*") if os.path.ismount(p)] if is_mac else []
+            res.update({"status": "wrong mount" if alt else "not mounted",   # one update: no torn reads
+                        "detail": ("Mounted as " + alt[0]) if alt else "Not mounted"})
+            return
+        os.listdir(path)                      # mounted but unreadable (credentials) fails here
+        res.update({"status": "connected", "detail": "Connected"})
+    except Exception as e:
+        res.update({"status": "no access", "detail": "No access: %s" % e})
+
+
+def check_drives(is_mac):
+    """[{drive, share, path, status, detail}]; status: connected / not mounted / wrong mount /
+    no access / no response. Probes run in parallel threads so a hung mount can't stall the scan."""
+    import threading
+    out, threads = [], []
+    for drive, share, win_path, mac_path in DRIVES:
+        res = {"drive": drive, "share": share, "path": mac_path if is_mac else win_path,
+               "status": "no response", "detail": "No response within %ds" % DRIVE_TIMEOUT}
+        t = threading.Thread(target=probe_drive, args=(res["path"], is_mac, res))
+        t.daemon = True                       # an abandoned probe never blocks Worker exit
+        t.start()
+        out.append(res)
+        threads.append(t)
+    end = time.time() + DRIVE_TIMEOUT
+    for t in threads:
+        t.join(max(end - time.time(), 0))
+    return [dict(r) for r in out]             # snapshot: a late probe can't change what's written
+
+
 def scan():
     """Third-party plugin inventory of THIS machine."""
     is_mac = sys.platform == "darwin"
@@ -266,7 +474,8 @@ def scan():
 
     return {"schema": SCHEMA, "host": platform.node(),
             "os": ("macOS " + platform.mac_ver()[0]) if is_mac else ("Windows " + platform.version()),
-            "scanned": time.time(), "ae_versions": ae_versions, "ae_builds": ae_builds, "plugins": plugins}
+            "scanned": time.time(), "ae_versions": ae_versions, "ae_builds": ae_builds, "plugins": plugins,
+            "drives": check_drives(is_mac)}
 
 
 # -- Manifest I/O ------------------------------------------------------------
