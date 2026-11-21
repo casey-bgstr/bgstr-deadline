@@ -1,0 +1,74 @@
+[About]
+Type=label
+Label=About
+Category=About Plugin
+CategoryOrder=-1
+Index=0
+Default=AE Benchmark for Deadline
+Description=Not configurable
+
+[ConcurrentTasks]
+Type=label
+Label=ConcurrentTasks
+Category=About Plugin
+CategoryOrder=-1
+Index=0
+Default=False
+Description=Not configurable
+
+[RenderExecutable24_0]
+Type=multilinemultifilename
+Label=After Effects 2024 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=0
+Default=C:\Program Files\Adobe\Adobe After Effects 2024\Support Files\aerender.exe;/Applications/Adobe After Effects 2024/aerender
+Description=Path to aerender for After Effects 2024. Enter alternative paths on separate lines.
+
+[RenderExecutable25_0]
+Type=multilinemultifilename
+Label=After Effects 2025 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=1
+Default=C:\Program Files\Adobe\Adobe After Effects 2025\Support Files\aerender.exe;/Applications/Adobe After Effects 2025/aerender
+Description=Path to aerender for After Effects 2025. Enter alternative paths on separate lines.
+
+[RenderExecutable26_0]
+Type=multilinemultifilename
+Label=After Effects 2026 Render Executable
+Category=Render Executables
+CategoryOrder=0
+Index=2
+Default=C:\Program Files\Adobe\Adobe After Effects 2026\Support Files\aerender.exe;/Applications/Adobe After Effects 2026/aerender
+Description=Path to aerender for After Effects 2026. Enter alternative paths on separate lines.
+
+[AEVersion]
+Type=enum
+Items=2024;2025;2026
+Label=After Effects Version
+Category=Submission Defaults
+CategoryOrder=1
+Index=0
+Default=2026
+Description=After Effects version the benchmark jobs render with. Uses the matching Render Executable above.
+
+[ItemTimeout]
+Type=integer
+Minimum=1
+Maximum=600
+Label=Item Timeout (min)
+Category=Submission Defaults
+CategoryOrder=1
+Index=1
+Default=60
+Description=A render queue item still running after this many minutes is killed and recorded as TIMEOUT. The other items still render.
+
+[AEPool]
+Type=string
+Label=AE Pool
+Category=Submission Defaults
+CategoryOrder=1
+Index=2
+Default=ae
+Description=Pool for the benchmark jobs and the report job. A selected worker outside this pool never picks up its job.
