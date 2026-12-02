@@ -58,7 +58,7 @@ class AfterEffectsPlugin( DeadlinePlugin ):
         version = self.GetFloatPluginInfoEntry( "Version" )
         
         # Set the process specific settings.
-        self.ProcessPriority = ProcessPriorityClass.BelowNormal
+        self.ProcessPriority = ProcessPriorityClass.High
         self.UseProcessTree = True
         self.PopupHandling = True
         self.StdoutHandling = True
