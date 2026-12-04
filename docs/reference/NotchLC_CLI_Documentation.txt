@@ -1,0 +1,129 @@
+# NotchLC Processor
+Windows Only
+
+## Introduction
+This process encodes an image or sequence of images to a NotchLC quicktime MOV. The input image may be resized or cropped before conversion. Multiple crops and resizes are encoded in parallel for the fastest possible processing.
+
+Supported input image formats: EXR, PNG, TIFF, JPEG, BMP - in either 8 bit RGBA or 16 bit RGBA float channel formats.
+
+> File and path names which are not DOS-compliant (e.g. contain spaces) must be enclosed in quotation marks.
+
+## Usage
+
+```cmd
+NotchLCProcessor.exe -options inputImageFilename outputMovFilename
+```
+
+## Options
+
+| Option | Description |
+| --- | --- |
+| `-i filename1 filename2 filename3` | Specify multiple input files. |
+| `-if filename` | Specify a text file containing a list of input files. |
+| `-is filename <start> <end>` | Specify an image sequence, where the filename provided is the first image in the sequence. The sequence is detected by incrementing a digit on the end of the filename. An optional pair of digits can be supplied to narrow the set of digits gathered. |
+| `-alpha` | Force enable alpha channel on the exported file. |
+| `-noalpha` | Force disable alpha channel on the exported file. If neither `-alpha` or `-noalpha` is specified, alpha is autodetected based on the input image. |
+| `-quality 500` | Specify NotchLC quality value between 0 and 1000. The equivalent values for the quality bands used by the Adobe NotchLC encoder are: <br>- 0-204: Good<br>- 205-407: Very Good<br>- 408-611: Excellent<br>- 612-815: Optimal<br>- 816-1000: Best |
+| `-verbose` | Output an increased volume of logging information. |
+| `-benchmark` | Output execution time statistics. |
+| `-resize w h` | Resize the image to the dimensions specified before encoding. |
+| `-crop x y w h` | Crop the image to the rectangular region specified before encoding. |
+| `-fps 30.0` | Specify the FPS of the output Quicktime MOV. |
+| `-presize w h` | Resize the input images to the given size - if their original size differs from it - before any other processing is applied. |
+| `-cpu` | Run the encoder on CPU instead of GPU. Running on CPU is generally significantly slower (x10 - x100 processing time). |
+| `-colourspace [cs]` | Interpret the input image data as the given colour space, and convert it to SRGB Gamma 2.2.<br>Where cs is either: `linear`, `rec709`, `rec2020`, `dcip3` or `acescg`.<br>`Linear` refers to SRGB Linear. All input colour space options (including Rec709, DCI-P3) assume the linear variants.<br>The NotchLC codec is colour space agnostic - it does not in itself apply any colour space conversions or require any given colour space, as long as the pixel values are between 0 and 1. However, image data in gamma space tends to produce better results than linear due to limited bit depth. As such it can be useful to convert linear colour space image data to SRGB gamma 2.2 before conversion.<br>This parameter is not supported via CPU encoding. |
+| `-rf filename` | Specify a JSON file which contains a list of resize and crop regions. See the example JSON file below. |
+| `-metacolorprofile profile` | Specify the output colour profile metadata. <br>Where profile is either: `rec709`, `r709`, `srgblinear`, `srgbgamma`, `rec2020`, `r2020`, `dcip3` or `p3d65`. |
+
+### Example JSON File
+
+```
+{
+    "input_dimensions": [\
+        4096, 4096\
+    ],
+    "output_resize": [\
+        {"posx": 0, "posy": 0, "sizex": 4096, "sizey": 4096, "resizex": 1024, "resizey": 1024, "regiontag": "_proxy"}\
+    ],
+    "output_regions": [\
+        {"posx": 0, "posy": 0, "sizex": 512, "sizey": 512, "subfolder": "subfolder0", "regiontag": "_region0"},\
+        {"posx": 512, "posy": 0, "sizex": 512, "sizey": 512, "subfolder": "subfolder1", "regiontag": "_region1"},\
+        {"posx": 1024, "posy": 1024, "sizex": 2048, "sizey": 2048, "subfolder": "subfolder2", "regiontag": "_region2"},\
+        {"posx": 2048, "posy": 3072, "sizex": 512, "sizey": 512, "regiontag": "_region3"},\
+    ]
+}
+```
+
+| Attribute | Description |
+| --- | --- |
+| `input_dimensions` | Specify the resolution of the input image this JSON was built for, for optional validation purposes. |
+| `output_resize` | Specify one or more rectangular regions from the original image that are resized to the target resolution. |
+| `output_regions` | Specify one or more rectangular crop regions from the original image. |
+| `posx`, `posy`, `sizex`, `sizey` | Specify the source rectangle in the original image to copy from. |
+| `resizex`, `resizey` | Specify the resolution to resize the copied region to after copying. |
+| `subfolder` | Specify a subdirectory to place the output file for this region. |
+| `regiontag` | Specify a suffix to be appended to the output filename for this region. |
+
+## Usage Examples
+
+- Process an image “source image.tif”, cropping out a 500x500 region at 10,10. Output a single frame 29.97fps MOV called “out.mov” with no alpha channel to NotchLC using quality 700.
+
+```cmd
+NotchLCProcessor.exe -crop 10 10 500 500 -benchmark -fps 29.97 -quality 700 -noalpha "source image.tif" out.mov
+```
+
+- Process an image sequence starting with the image “test\_sequence\_0000.exr”. Load a region JSON file called test.json. Output multiple 30.0fps MOVs with alpha channel to NotchLC using quality 900, called “testregions.mov”, using the filename suffix and subfolder specified in the JSON.
+
+```cmd
+NotchLCProcessor.exe -rf "test.json" -benchmark -fps 30.0 -quality 900 -alpha -is "test_sequence_0000.exr" testregions.mov
+```
+
+# NotchRenderNodeCLI
+
+## Introduction 
+
+A new tool for rendering DFX files via the command line.
+
+This may be used to facilitate Notch rendering on render farms such as Deadline by splitting the render across multiple computers and assigning each a given frame range.
+
+##Deadline Executabale
+C:\Program Files\BitFoundry\Notch\NotchLCProcessor.exe
+
+##Arguments
+<options, like -fps 30> <source path (image sequence> <J:\Job\output.mov?>
+
+> This tool is considered experimental and is still under active development and testing, which should be considered before attempting to use it in production.
+
+## Licensing 
+
+Only projects saved from VFX/RFX/Base/Pro licenses are supported. NotchRenderNodeCLI also requires an active VFX/RFX/Base/Pro license to run (Separate Render Node licenses will be available in future.).
+
+## Usage 
+
+```cmd
+NotchRenderNodeCLI.exe -document "C:\input.dfx" -width 1920 -height 1080 -refines 1 -startframe 0 -endframe 100 -codec notchlc -out "C:\output.mov"
+```
+
+## Options 
+
+| Option | Description |
+| --- | --- |
+| `-out filename` | Specify the `filename` of the output render. \[Required\]. Paths containing spaces will need to be wrapped in quotes. |
+| `-document filename` | Specify the `filename` of the input project file. This can also be an input Image Sequence or Video File, allowing for direct transcoding of media. \[Required\]. Paths containing spaces will need to be wrapped in quotes. |
+| `-layer x` | Set the layer index `x` to be rendered. If not defined, the first layer is rendered if the project uses Composition Mode “Isolated” (default) - or the composited project is rendered otherwise. |
+| `-layername name` | Set the layer to be rendered by `name`. A layer name containing spaces must be quoted. Eg. -layername “layer name containing spaces”. |
+| `-width w` | Set the width of the output render to the given value `w`. Must be <= 16384. If the `width` argument is omitted, the layer’s configured resolution will be used providing the `layer` or `layername` argument is specified. |
+| `-height h` | Set the height of the output render to the given value `h`. Must be <= 16384. If the `height` argument is omitted, the layer’s configured resolution will be used providing the `layer` or `layername` argument is specified. |
+| `-fps f` | Set the frame rate of the output render to the given value `f`. |
+| `-refines r` | Set the number of refines to the given value `r`. |
+| `-still` | Outputs a still image rather than a video. |
+| `-gpu name` | Set the GPU adapter `name` used for rendering. Defaults to default GPU adapter. |
+| `-startframe sf` | Sets the start frame `sf` of the output render. Defaults to 0. |
+| `-endframe ef` | Sets the end frame of the output render. Defaults to the end of the rendered project/composition accordingly. |
+| `-codec name` | Sets the name of the codec. Where `name` is either:<br>`notchlc` NotchLC, Quicktime MOV<br>`hap` HAP, Quicktime MOV<br>`hapa` HAP Alpha, Quicktime MOV<br>`hapq` HAPQ, Quicktime MOV<br>`h264` H.264, MP4<br>`h265` H.265, MP4<br>`jpeg` JPEG image sequence<br>`png` PNG image sequence<br>`tga` TGA image sequence<br>`exr` EXR image sequence<br>`tif` TIFF image sequence |
+| `-quality 500` | Sets the quality value for the given codec if applicable.<br>For NotchCL the quality value should be between 0 and 1000.<br>For EXR image sequence export the value should be between 0 and 9 which corresponds to the compression level:<br>(0=`None`, 1=`RLE`, 2=`ZIPS`, 3=`ZIP` (default), 4=`PIZ`, 5=`PXR24`, 6=`B44`, 7=`B44A`, 8=`DWAA`, 9=`DWAB`). |
+| `-bitrate 500` | Sets the bit rate for the given codec. This applies to H.264 and H.265. |
+| `-logfile filename` | Sets the `filename` of a log file to which all log entries will be written. |
+| `-set propertyname value` | Sets the `value` of an exposed render property with the name given by the `propertyname` argument. |
+| `-colourspace cs` | Sets the colour space profile. Where `cs` is either: `acescg`, `aces`, `srgblinear`, `linear`, `srgbgamma` or `gamma`. |
+| `-aov buffer` | Sets the aov buffer to output. Where `buffer` is either: `normal`, `normals`, `depth`, `cryptomatte`, `uv`, `uvs`, `bounceuv`, `bounceuvs`, `objectid` or `ao`. |
