@@ -8,7 +8,8 @@ the README and CLAUDE.md (if any) in the folder you are working in.
 The production After Effects render pipeline for BGSTR's Deadline 10.1.23.6 farm. Artists
 deliver end-of-day client work through it, so a broken commit costs real deliveries.
 `main` is what the farm runs. See README.md for the system map and docs/job-keys.md for the
-contract between the submitter and everything that reads its jobs.
+contract between the submitter and everything that reads its jobs. docs/OPEN_ISSUES.md is the
+running list of planned work and known issues: read it at the start of a session.
 
 ## Working rules
 
