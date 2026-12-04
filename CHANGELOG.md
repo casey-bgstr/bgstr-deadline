@@ -4,6 +4,11 @@ One line per change that reaches the farm, newest first: `date - component - wha
 History before the repo existed is in the git log (rebuilt from the dated archive copies) and
 in the version notes at the top of the submitter.
 
+## 2026-12-04
+
+- AE Deadline Submitter v1.99.06: show version in Settings tab, so the loaded build is
+  visible.
+
 ## 2026-12-04 - repo baseline
 
 - AE Deadline Submitter v1.99.05: 3rd-party effects scan; machine list applies to render jobs

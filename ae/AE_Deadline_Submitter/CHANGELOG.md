@@ -16,7 +16,13 @@ How to read the history:
 - A few saves flipped the line endings, so plain `git diff` shows every line changed. Those
   commits say so; use `git diff --ignore-cr-at-eol` (or `-w`).
 
-## Current: v1.99.05 (2026-11-17)
+## Current: v1.99.06 (2026-12-04)
+
+- **Version shown in the panel.** `SCRIPT_VERSION` is displayed bottom-right of the Settings
+  tab, left of the "?" button, so artists and support can see which build is loaded. UI
+  only; no change to the submit path or job keys.
+
+## v1.99.05 (2026-11-17)
 
 - **3rd-party effects check.** Settings > 3rd Party Effects: "Scan on submission" (default
   on) and "Scan project". Reads the AEPluginInventory manifests on the share (no Deadline

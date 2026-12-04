@@ -46,6 +46,7 @@
 //           the queued items' 3rd-party effects (AEPluginInventory manifests); can set them as the machine list.
 //           Machine list now applies to AE render jobs only; post-render (FFmpeg/NotchLC) jobs ignore it.
 //           MFR panel hidden (SHOW_MFR_PANEL); render jobs always submit MFR ON at 90% CPU.
+//v1.99.06 - Version number shown bottom-right of the Settings tab, left of the "?" button.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -63,7 +64,7 @@
 // v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
 //         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
 //         name reads correctly in After Effects and other tools.
-    var SCRIPT_VERSION = "v1.99.05";
+    var SCRIPT_VERSION = "v1.99.06";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -2050,7 +2051,15 @@ var nameRow = makeRow(jobP);
     };
 
     // ── Help button (bottom-right) ────────────────────────────────────────────
-    var btnHelp = settingsTab.add("button", undefined, "?");
+    // Version label sits left of the help button
+    var grpHelpRow = settingsTab.add("group");
+    grpHelpRow.orientation   = "row";
+    grpHelpRow.alignment     = ["right", "bottom"];
+    grpHelpRow.alignChildren = ["right", "center"];
+    grpHelpRow.spacing       = 8;
+    var stVersion = grpHelpRow.add("statictext", undefined, SCRIPT_VERSION);
+    stVersion.graphics.foregroundColor = stVersion.graphics.newPen(stVersion.graphics.PenType.SOLID_COLOR, [0.6, 0.6, 0.6], 1);
+    var btnHelp = grpHelpRow.add("button", undefined, "?");
     btnHelp.alignment = ["right", "bottom"];
     btnHelp.size      = [30, 30];
     btnHelp.helpTip   = "Open documentation.";
