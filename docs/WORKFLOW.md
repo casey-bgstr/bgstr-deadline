@@ -28,7 +28,10 @@
 
 ## Deploying
 
-From the repo folder in PowerShell, or double-click `deploy\deploy.bat`:
+Double-click `deploy\deploy-dry-run.bat` to see what would change (copies nothing), then
+`deploy\deploy.bat` to deploy for real. For options, open a terminal in the repo folder
+(GitHub Desktop: Repository > Open in Command Prompt) and add them after the .bat, e.g.
+`deploy\deploy.bat -Only ae -WhatIf`. The same commands in PowerShell:
 
 ```powershell
 .\deploy\deploy.ps1 -WhatIf                                 # dry run. Always first.
