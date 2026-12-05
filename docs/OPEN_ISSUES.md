@@ -6,6 +6,9 @@ the top of each section. Last reviewed 2026-12-05.
 
 ## Decisions
 
+- The FFmpeg encode arguments the submitter writes today are correct and verified in
+  production. Don't change them; a comment that disagrees with them is the thing that's
+  wrong.
 - EXR encodes apply no gamma correction, on purpose: artists render EXRs with "Preserve
   RGB", so the pixel values are already what the encode should show. Don't add `-gamma` or
   NotchLC `-colourspace` back.
