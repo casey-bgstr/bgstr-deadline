@@ -36,7 +36,7 @@ Source of truth for writers: `ae/AE_Deadline_Submitter/AE_Deadline_Submitter.jsx
 | `Department` | ProjectDepartment event (only fills it when blank) | farm usage tracking. The submitter keeps a leading `_`; ProjectDepartment strips it. See custom/events/ProjectDepartment/README.md |
 | `Pool`, `Group`, `Priority`, `MachineLimit`, `ConcurrentTasks`, `OnJobComplete`, `Comment` | Deadline | |
 | `ExtraInfo0` | Monitor column "Fonts Used" | font families/styles in the project (v1.7) |
-| `ExtraInfo1` | Monitor column | third-party effects in the project (v1.96) |
+| `ExtraInfo1` | Monitor column | third-party effects in the queued items, by effect name (v1.96; queued items and match-name dedupe since v1.99.07) |
 | `ExtraInfoKeyValue0=FrameRangeOverride=<start>-<end>` | Import2AE | |
 
 ### Keys FrameCheck writes onto jobs itself

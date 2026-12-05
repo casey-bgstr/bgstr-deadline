@@ -49,7 +49,7 @@ For each QUEUED render queue item:
   full range and machines share frames through AE's "Skip existing files".
 - **Movie** -> AfterEffects job, one task, `MachineLimit=1`.
 - Pool `ae`, Group `none`, Department = project folder at the share root.
-- Job extra info: fonts used (`ExtraInfo0`), 3rd-party effects used (`ExtraInfo1`).
+- Job extra info: fonts used (`ExtraInfo0`), 3rd-party effects in the queued items (`ExtraInfo1`).
 
 For each enabled encode slot, per render output: one dependent job.
 - FFmpeg presets -> Plugin `FFmpeg`, pool `ffmpeg`.
@@ -75,7 +75,4 @@ a local drive or an encode folder does not exist.
 
 ## Known quirks (left as-is on purpose until someone asks)
 
-- The file header still says "Stock Deadline AfterEffects plugin on workers - no custom
-  plugin required". That stopped being true at v1.7 (fonts) and v1.99.04 (MFR).
-- A stray `// v1.4` note sits inside the Module state block, and v1.96 is listed twice.
 - The Mac manifest path (`/Volumes/DeadlineRepository/...`) is marked "check mount name".

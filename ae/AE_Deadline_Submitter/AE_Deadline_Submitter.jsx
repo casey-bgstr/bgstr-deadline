@@ -23,7 +23,7 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-    var SCRIPT_VERSION = "v1.99.06";
+    var SCRIPT_VERSION = "v1.99.07";
     var INI_FILE       = "";
     var tempFolder     = "";
     var maximumPriority = 100;
@@ -1017,10 +1017,14 @@
         }
     }
 
+    var fxNameCache = null;   // matchName -> displayName, built once per AE session (shared by the scan and ExtraInfo1)
     function collectEffects() {
-        var names = {};
-        var fx = app.effects;   // AE re-enumerates every installed effect on each app.effects access: read once
-        for (var k = 0; k < fx.length; k++) names[fx[k].matchName] = fx[k].displayName;
+        if (!fxNameCache) {
+            fxNameCache = {};
+            var fx = app.effects;   // AE re-enumerates every installed effect on each app.effects access: read once
+            for (var k = 0; k < fx.length; k++) fxNameCache[fx[k].matchName] = fx[k].displayName;
+        }
+        var names = fxNameCache;
 
         var rq = app.project.renderQueue;
         var result = { queued: 0, found: {}, order: [] };
@@ -2242,13 +2246,11 @@ var nameRow = makeRow(jobP);
             if (!validateDeadlineExe()) return;
             setStatus("Connecting to Deadline\u2026", "running");
             try {
-                var pools = deadlineStringToArray(callDeadlineCommand("-pools"));
                 var maxP  = parseInt(callDeadlineCommand("-getmaximumpriority"));
                 if (!isNaN(maxP) && maxP > 0) {
                     maximumPriority = maxP;
                     etPri.text = clampValue(parseInt(etPri.text), 0, maximumPriority) + "";
                 }
-                poolList    = pools;
                 isConnected = true;
             } catch (e) {
                 setStatus("Cannot connect to Deadline: " + e.message, "error");
@@ -2314,30 +2316,20 @@ var nameRow = makeRow(jobP);
             }
         } catch(e) { /* AE < 24.0 -- usedFonts unavailable, skip silently */ }
 
-// Collect deduplicated 3rd-party effect list for job metadata (project-wide)
+// Collect deduplicated 3rd-party effect list for job metadata (queued items, by match name)
         var NATIVE_FX_PREFIXES = ["ADBE ", "APC ", "CS ", "CC ", "Pseudo/"];
         var usedEffectStr = "";
         try {
-            var seenFx = {};
+            var usedFx = collectEffects();   // same scan as the effects check: queued items + precomps
             var fxNames = [];
-            for (var p = 1; p <= app.project.numItems; p++) {
-                var it = app.project.item(p);
-                if (!(it instanceof CompItem)) continue;
-                for (var L = 1; L <= it.numLayers; L++) {
-                    var fxGroup = it.layer(L).property("ADBE Effect Parade");
-                    if (!fxGroup) continue; // camera/light layers have no effects group
-                    for (var e = 1; e <= fxGroup.numProperties; e++) {
-                        var fx = fxGroup.property(e);
-                        var mn = fx.matchName;
-                        var isNative = false;
-                        for (var n = 0; n < NATIVE_FX_PREFIXES.length; n++) {
-                            if (mn.indexOf(NATIVE_FX_PREFIXES[n]) === 0) { isNative = true; break; }
-                        }
-                        if (isNative) continue;
-                        var label = fx.name;
-                        if (!seenFx[label]) { seenFx[label] = true; fxNames.push(label); }
-                    }
+            for (var e = 0; e < usedFx.order.length; e++) {
+                var mn = usedFx.order[e];
+                var isNative = false;
+                for (var n = 0; n < NATIVE_FX_PREFIXES.length; n++) {
+                    if (mn.indexOf(NATIVE_FX_PREFIXES[n]) === 0) { isNative = true; break; }
                 }
+                if (isNative) continue;
+                fxNames.push(usedFx.found[mn]);   // real effect name, not the layer's instance name
             }
             if (fxNames.length) {
                 fxNames.sort();
