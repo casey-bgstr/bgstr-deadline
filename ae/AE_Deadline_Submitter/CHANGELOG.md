@@ -16,6 +16,13 @@ How to read the history:
 - A few saves flipped the line endings, so plain `git diff` shows every line changed. Those
   commits say so; use `git diff --ignore-cr-at-eol` (or `-w`).
 
+## Unreleased
+
+- **Header version notes removed.** The partial, partly wrong version list at the top of the
+  .jsx is replaced by a pointer to this file; the stray v1.4 note under `SCRIPT_NAME` is
+  gone. The header no longer claims "no custom plugin required" (see "Header note
+  corrections"). Comments only; no code or job key changes, so no version bump.
+
 ## Current: v1.99.06 (2026-12-04)
 
 - **Version shown in the panel.** `SCRIPT_VERSION` is displayed bottom-right of the Settings

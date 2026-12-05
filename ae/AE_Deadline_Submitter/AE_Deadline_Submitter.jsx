@@ -1,52 +1,14 @@
 ﻿// ── AE Deadline Submitter ─────────────────────────────────────────────────────
 // Submits AE render queue items to Thinkbox Deadline as a parallel batch.
 // One Deadline job per queued item. Image sequences use Multi-Machine Rendering
-// by default; movie outputs render single-machine. Stock Deadline AfterEffects
-// plugin on workers — no custom plugin required.
+// by default; movie outputs render single-machine. Workers run the Deadline
+// AfterEffects plugin with BGSTR changes (custom/plugins/AfterEffects).
 //
 // Post-render encoding: optional dependent job per render item.
 //   FFmpeg presets (ProRes, H.264): Plugin=FFmpeg, targets "ae" pool.
 //   NotchLC preset: Plugin=CommandLine, targets "notch" pool (Windows + GPU).
 //
-// v0.8.0 — Compile Movie panel replaced with two-button layout: "Render Settings…" dialog
-//           and "Destination…" picker. Settings summary shown inline next to each button.
-//           Job panel Name/Priority labels now share a fixed width so inputs are aligned.
-// v0.8.2 — Encode jobs switched from Plugin=CommandLine to Plugin=FFmpeg.
-//           buildFfmpegArgs() replaced by buildFfmpegPluginInfo(); hardcoded exe
-//           paths removed. Deadline path-maps InputFile0/OutputFile cross-platform.
-// v0.9.0 — Workers field removed. MMR task count auto-detected at submit time
-//           from pool/whitelist. Removed MMRTaskCount INI key.
-// v0.9.1 — Comment field removed. Job names now use output filename stem:
-//           "CompName - OutputBaseName" (render jobs), "OutputBaseName - Codec" (encode jobs).
-//           Encode destination picker seeds at render output folder; × button resets to default.
-//           Deadline connection panel removed; connection is lazy (on first submit only).
-//           Auto-connect scheduleTask removed.
-// v1.6   — Fixed machine list allow/deny: browse button now syncs initMachineList
-//           (ScriptUI onChange doesn't fire on programmatic .text assignment).
-//           Submit re-reads machine list and deny-list flag from live UI controls.
-//           Deadline job info keys updated from Blacklist/Whitelist to Denylist/Allowlist.
-// v1.7   — Added "Fail on missing fonts" checkbox in Settings > Error Handling.
-//           Writes FailOnMissingFonts=true to PluginInfo; AfterEffects.py checks it
-//           in HandleStdoutWarning and fails the worker immediately.
-//           AE render jobs write ExtraInfo0 with a deduplicated list of font families
-//           and styles used in the project (AE 24.0+). Visible in Deadline Monitor
-//           job properties as "Fonts Used: Family Style, Family Style, ...".
-// v1.8   — Batch submission: replaced per-job deadlinecommand process spawns with
-//           Deadline's -SubmitMultipleJobs mode. All render jobs submit in one call,
-//           all encode jobs in a second call. Eliminates the ~1.5s-per-job overhead.
-//           Removed -GetSlaveNamesInPool pool query (another process spawn); task
-//           count now falls back to DEFAULT_TASK_COUNT when no limit/allowlist is set.
-// v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render
-// v1.96   — List all 3rd part effects in project. "Add Suffix" added to post-render.
-// v1.97   — FFmpeg Post-Renders sent to ffmpeg pool, not ae. Fixed error with date template tokens in folder creation.
-//v1.98 - Added HAP encoders
-//v1.99 - Post-render Resolution dropdown (Full/Half/Third/Quarter) for proxies/previews. "Add audio" rename.
-//v1.99.04 - Add MFR capability
-//v1.99.05 - Settings > 3rd Party Effects: "Scan on submission" + "Scan project" check which AE-pool workers have
-//           the queued items' 3rd-party effects (AEPluginInventory manifests); can set them as the machine list.
-//           Machine list now applies to AE render jobs only; post-render (FFmpeg/NotchLC) jobs ignore it.
-//           MFR panel hidden (SHOW_MFR_PANEL); render jobs always submit MFR ON at 90% CPU.
-//v1.99.06 - Version number shown bottom-right of the Settings tab, left of the "?" button.
+// History: CHANGELOG.md in this folder. Current build: SCRIPT_VERSION below.
 // ─────────────────────────────────────────────────────────────────────────────
 
 (function(thisObj) {
@@ -61,9 +23,6 @@
 
     // ── Module state ──────────────────────────────────────────────────────────
     var SCRIPT_NAME    = "AE Deadline Submitter";
-// v1.4 — FFmpeg encode jobs write ExtraInfo0=startFrame-endFrame for progress bar support.
-//         ProRes presets append -metadata:s:v encoder="Apple ProRes <variant>" so codec
-//         name reads correctly in After Effects and other tools.
     var SCRIPT_VERSION = "v1.99.06";
     var INI_FILE       = "";
     var tempFolder     = "";
