@@ -46,7 +46,7 @@ branch and a farm test before they reach `main`.
 
 | Component | Where | What it does |
 |---|---|---|
-| **AE Deadline Submitter (hero)** | [ae/AE_Deadline_Submitter](ae/AE_Deadline_Submitter) | Artist panel in AE. Submits the render queue as a batch of jobs plus encodes. |
+| **AE Deadline Submitter (hero)** | [ae-deadline-submitter](ae-deadline-submitter) | Artist panel in AE. Submits the render queue as a batch of jobs plus encodes. |
 | **AfterEffects plugin (hero)** | [custom/plugins/AfterEffects](custom/plugins/AfterEffects) | Stock Deadline plugin plus BGSTR changes: MFR, fail-on-missing-fonts, MMR-safe progress, High priority. |
 | **FFmpeg plugin (hero)** | [custom/plugins/FFmpeg](custom/plugins/FFmpeg) | Stock plugin plus frame progress and chunked/concat encode support. |
 | CommandLine plugin | [custom/plugins/CommandLine](custom/plugins/CommandLine) | Stock plugin plus direct-exec stdout capture for NotchLC progress. |
@@ -57,7 +57,6 @@ branch and a farm test before they reach `main`.
 | AEBenchmark | [custom/plugins/AEBenchmark](custom/plugins/AEBenchmark) | Times a benchmark project across workers. |
 | FontInstall | [custom/plugins/FontInstall](custom/plugins/FontInstall) | Installs fonts per-user on chosen workers. |
 | Monitor scripts | [custom/scripts](custom/scripts) | Right-click tools: open project, import render, frames by worker, compare renders, post-render encode, plugin inventory, font install, plugin check, benchmark. |
-| Notch Encoder | [ae/Notch_Encoder](ae/Notch_Encoder) | Standalone AE palette that encodes existing sequences to NotchLC/ProRes. |
 
 Every folder has its own README with what it does, what it reads and writes, how it fails,
 and what to watch for when editing. The submitter also has a CLAUDE.md with deep context.
@@ -75,7 +74,7 @@ and what to watch for when editing. The submitter also has a CLAUDE.md with deep
 ## Layout
 
 ```
-ae/                     runs inside After Effects (deployed to the NAS, not the Deadline repo)
+ae-deadline-submitter/  runs inside After Effects (deployed to the NAS, not the Deadline repo)
 custom/                 mirrors <DeadlineRepository>\custom exactly (deployed there)
   plugins/  events/  scripts/
 docs/

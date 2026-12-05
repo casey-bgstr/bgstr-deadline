@@ -7,7 +7,7 @@ docs, so this repo stays private. Files are kept byte-for-byte as they sit in Ca
 
 | File | Covers | Check it when changing |
 |---|---|---|
-| `AE_Scripting_Agent_Context.md` | AE scripting API: object model, render queue, output modules, enums, match names | The submitter or Notch Encoder (any `.jsx`) |
+| `AE_Scripting_Agent_Context.md` | AE scripting API: object model, render queue, output modules, enums, match names | The submitter (any `.jsx`) |
 | `AE Javascript.md` | ExtendScript (ES3) language basics and limits | Any `.jsx`: no `let`, arrows, `forEach`, JSON without polyfill |
 | `AERender Documentation.md` | aerender arguments (`-rqindex`, `-mfr`, `-continueOnMissingFootage`...), multi-machine rendering, render-only node | The AfterEffects plugin's command line, MMR behavior |
 | `Deadline Documentation.txt` | Deadline's After Effects plugin: submission options, plugin config, job info | The AfterEffects plugin or the submitter's plugin info keys |
@@ -15,7 +15,7 @@ docs, so this repo stays private. Files are kept byte-for-byte as they sit in Ca
 | `FFMPEG Codecs, Decoders and Encoder.txt` | libavcodec options per codec (ProRes, Hap, x264...) | FFmpeg plugin, FFmpegPostRender presets |
 | `ffmpeg_ProRes_Documentation.txt` | ProRes profiles, pixel formats, prores_ks settings | ProRes presets |
 | `FFmpeg_Concatenate.txt` | Concat demuxer/protocol/filter | Chunked FFmpeg encodes and the final join |
-| `NotchLC_CLI_Documentation.txt` | NotchLCProcessor.exe options | Notch Encoder and the CommandLine plugin's NotchLC progress |
+| `NotchLC_CLI_Documentation.txt` | NotchLCProcessor.exe options | The submitter's NotchLC preset and the CommandLine plugin's NotchLC progress |
 
 Also here: `stock-ae-scripts/`, Thinkbox's original AE submission scripts, for comparison with
 the submitter.

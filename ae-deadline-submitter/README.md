@@ -56,7 +56,7 @@ For each enabled encode slot, per render output: one dependent job.
 - NotchLC -> Plugin `CommandLine`, pool `notch`, Windows `NotchLCProcessor.exe`. Skipped for movie outputs.
 
 All render jobs go to Deadline in one `-SubmitMultipleJobs` call, then all encodes in a second.
-Exact keys: [docs/job-keys.md](../../docs/job-keys.md).
+Exact keys: [docs/job-keys.md](../docs/job-keys.md).
 
 ## Refuses to submit when
 
@@ -68,8 +68,8 @@ a local drive or an encode folder does not exist.
 ## Depends on
 
 - `deadlinecommand` on the artist machine (`DEADLINE_PATH`, or `/Users/Shared/Thinkbox/DEADLINE_PATH` on Mac).
-- [custom/plugins/AfterEffects](../../custom/plugins/AfterEffects): reads MFR and FailOn* keys that stock Deadline does not.
-- [custom/plugins/FFmpeg](../../custom/plugins/FFmpeg) and [CommandLine](../../custom/plugins/CommandLine): progress from `ExtraInfo0`.
+- [custom/plugins/AfterEffects](../custom/plugins/AfterEffects): reads MFR and FailOn* keys that stock Deadline does not.
+- [custom/plugins/FFmpeg](../custom/plugins/FFmpeg) and [CommandLine](../custom/plugins/CommandLine): progress from `ExtraInfo0`.
 - AEPluginInventory manifests in `\\10.20.1.5\DeadlineRepository\custom\AEPluginInventory\manifests` for the effects scan.
 - Monitor tools that read its jobs: FrameCheck, ProjectDepartment, Import2AE, OpenAEProject, FramesByWorker, FFmpegPostRender.
 

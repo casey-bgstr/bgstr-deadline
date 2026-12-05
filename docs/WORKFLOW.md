@@ -31,12 +31,12 @@
 Double-click `deploy\deploy-dry-run.bat` to see what would change (copies nothing), then
 `deploy\deploy.bat` to deploy for real. For options, open a terminal in the repo folder
 (GitHub Desktop: Repository > Open in Command Prompt) and add them after the .bat, e.g.
-`deploy\deploy.bat -Only ae -WhatIf`. The same commands in PowerShell:
+`deploy\deploy.bat -Only ae-deadline-submitter -WhatIf`. The same commands in PowerShell:
 
 ```powershell
 .\deploy\deploy.ps1 -WhatIf                                 # dry run. Always first.
 .\deploy\deploy.ps1                                         # deploy everything
-.\deploy\deploy.ps1 -Only custom\plugins\AfterEffects, ae   # just these
+.\deploy\deploy.ps1 -Only custom\plugins\AfterEffects, ae-deadline-submitter   # just these
 ```
 
 The script refuses to run unless you are on `main` with everything committed and pushed, so
@@ -49,7 +49,7 @@ Targets (override with `-DeadlineRepo` / `-SubmitterPath`, e.g. to test against 
 - `\\10.20.1.5\DeadlineRepository\custom`
 - `R:\01_PRODUCTION_ASSETS\04_TOOLS\DEADLINE SUBMITTER\dont_delete\AE Deadline Submitter Sourcecode.jsx`
 
-Not deployed by the script: the Loader (installed once per artist) and Notch Encoder.
+Not deployed by the script: the Loader (installed once per artist).
 Monitor scripts load when the Monitor starts, so restart the Monitor after deploying them.
 
 ## Rolling back

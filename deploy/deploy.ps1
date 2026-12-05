@@ -2,7 +2,7 @@
 .SYNOPSIS
     Deploys bgstr-deadline to the farm.
       custom\*                    -> <DeadlineRepo>\custom\*
-      ae\AE_Deadline_Submitter\AE_Deadline_Submitter.jsx -> the NAS file the Loader.jsx points at
+      ae-deadline-submitter\AE_Deadline_Submitter.jsx -> the NAS file the Loader.jsx points at
 
 .DESCRIPTION
     Copies only, and skips README/CLAUDE .md files. It never deletes anything on the farm, so files other people put in the
@@ -21,7 +21,7 @@
     .\deploy\deploy.ps1
         Deploy everything.
 .EXAMPLE
-    .\deploy\deploy.ps1 -Only custom\plugins\AfterEffects, ae
+    .\deploy\deploy.ps1 -Only custom\plugins\AfterEffects, ae-deadline-submitter
         Deploy just the AfterEffects plugin and the submitter.
 .EXAMPLE
     .\deploy\deploy.ps1 -DeadlineRepo D:\deploy_test\repo -SubmitterPath D:\deploy_test\submitter.jsx
@@ -108,7 +108,7 @@ foreach ($kind in 'plugins', 'events', 'scripts') {
         if (Want $rel) { $targets += [pscustomobject]@{ Rel = $rel; Src = $item.FullName; Dst = Join-Path $DeadlineRepo $rel } }
     }
 }
-$doSubmitter = Want 'ae'
+$doSubmitter = Want 'ae-deadline-submitter'
 
 if ($targets.Count -eq 0 -and -not $doSubmitter) { Stop-Deploy "nothing matches -Only $($Only -join ', ')" }
 if (-not (Test-Path $DeadlineRepo)) { Stop-Deploy "can't reach $DeadlineRepo" }
@@ -132,7 +132,7 @@ foreach ($t in $targets) {
 
 # ── Submitter ────────────────────────────────────────────────────────────────
 if ($doSubmitter) {
-    $src = Join-Path $RepoRoot 'ae\AE_Deadline_Submitter\AE_Deadline_Submitter.jsx'
+    $src = Join-Path $RepoRoot 'ae-deadline-submitter\AE_Deadline_Submitter.jsx'
     $same = (Test-Path $SubmitterPath) -and ((Get-FileHash $src).Hash -eq (Get-FileHash $SubmitterPath).Hash)
     if ($same) { Say "  unchanged  submitter -> $SubmitterPath" 'DarkGray' }
     elseif ($WhatIf) { Say "  would update  submitter -> $SubmitterPath" 'White' }

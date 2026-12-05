@@ -4,7 +4,7 @@ The AE Deadline Submitter writes key=value lines into each job's **job info** an
 Plugins, event plugins and Monitor scripts read them back. If you rename, remove or change the
 meaning of a key on one side, change every reader in the **same branch and commit**.
 
-Source of truth for writers: `ae/AE_Deadline_Submitter/AE_Deadline_Submitter.jsx` (search for `writeln("Key=`).
+Source of truth for writers: `ae-deadline-submitter/AE_Deadline_Submitter.jsx` (search for `writeln("Key=`).
 
 ## AE render jobs (Plugin=AfterEffects)
 

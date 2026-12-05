@@ -28,7 +28,7 @@ in the version notes at the top of the submitter.
 ## Before the repo - summary
 
 Short version of the component changelogs, newest first. For detail and the why, see
-ae/AE_Deadline_Submitter/CHANGELOG.md, custom/plugins/AfterEffects/CHANGELOG.md and
+ae-deadline-submitter/CHANGELOG.md, custom/plugins/AfterEffects/CHANGELOG.md and
 custom/plugins/FFmpeg/CHANGELOG.md.
 
 - 2026-11 - Submitter v1.99.01-v1.99.04 - encode resolution (v1.99.01), Create Folder

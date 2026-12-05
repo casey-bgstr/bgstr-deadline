@@ -2,8 +2,7 @@
 
 Deadline's stock CommandLine plugin with BGSTR changes. Used for NotchLC encodes, which run
 `C:\Program Files\BitFoundry\Notch\NotchLCProcessor.exe` on workers in the `notch` pool
-(Windows, GPU, Notch license). Jobs come from the AE Deadline Submitter, FFmpeg Post-Render
-and Notch Encoder.
+(Windows, GPU, Notch license). Jobs come from the AE Deadline Submitter and FFmpeg Post-Render.
 
 Files: `CommandLine.py`; `.param`, `.options`, `.ico` are stock.
 

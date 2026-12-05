@@ -2,7 +2,7 @@
 
 Deadline's stock FFmpeg plugin with BGSTR changes. Runs the post-render encodes (ProRes,
 H.264, HAP) on workers in the `ffmpeg` pool. Jobs come from the AE Deadline Submitter, the
-FFmpeg Post-Render and Compare Renders Monitor tools, and Notch Encoder.
+FFmpeg Post-Render and Compare Renders Monitor tools.
 
 Files: `FFmpeg.py`, `FFmpeg.param` (exe path list `FFmpeg_RenderExecutable`), `FFmpeg.options`,
 `FFmpeg.ico`. The .param, .options and .ico are stock.
