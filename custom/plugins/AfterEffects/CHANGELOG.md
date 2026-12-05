@@ -5,6 +5,16 @@ between the saved backups. Full diff against stock: `git diff stock-10.1.23.6 ma
 custom/plugins/AfterEffects`. Read this with the submitter's CHANGELOG: most changes here
 exist to serve a submitter key.
 
+## 2026-12-04 - GPU / hard failures fail the task
+
+aerender prints `After Effects has encountered a failure (code: 19969) related to GPU-enabled
+effects ... GPU is out of memory` on a PROGRESS: line, stops rendering, still prints
+"Finished composition" and exits 0. No handler matched that line (no "Error:"), so the task
+went to 100% with a truncated, unplayable .mov (seen on BGSTR-PC24, job LA_Grove_Americana,
+stopped at frame 282 of 450). A new handler routes "After Effects has encountered a failure"
+and "GPU is out of memory" to `HandleStdoutError`. It is registered with the other error
+handlers, above the PROGRESS handlers, because only the first matching handler fires.
+
 ## 2026-12-02 - High process priority
 
 `ProcessPriority` BelowNormal -> High so aerender isn't starved by other processes on the

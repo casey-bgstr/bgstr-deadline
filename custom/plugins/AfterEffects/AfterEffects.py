@@ -106,6 +106,9 @@ class AfterEffectsPlugin( DeadlinePlugin ):
 
         self.AddStdoutHandlerCallback( ".*error: internal verification failure, sorry.*" ).HandleCallback += self.HandleStdoutError
         self.AddStdoutHandlerCallback( ".*Unable to Render:.*" ).HandleCallback += self.HandleStdoutError
+        # BGSTR: aerender reports GPU/hard failures on a PROGRESS: line, then still prints "Finished composition" and exits 0.
+        # Must stay above the PROGRESS handlers (first match wins), or the task completes with a truncated output.
+        self.AddStdoutHandlerCallback( ".*(After Effects has encountered a failure|GPU is out of memory).*" ).HandleCallback += self.HandleStdoutError
         self.AddStdoutHandlerCallback( "INFO:This project contains .*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( "This project contains a reference to a missing effect.*" ).HandleCallback += self.HandleStdoutInfo
         self.AddStdoutHandlerCallback( ".*Unable to obtain a license.*" ).HandleCallback += self.HandleStdoutError

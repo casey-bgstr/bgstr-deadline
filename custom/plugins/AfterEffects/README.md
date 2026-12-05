@@ -21,6 +21,7 @@ marked `# BGSTR:` in the code where practical.
 | `GetFailFlag(newKey, legacyKey, default)` | Reads the submitter's `FailOnMissingFootage/Effects/LayerDependencies`; falls back to the inverted stock `ContinueOnMissingFootage` / `Ignore*` keys so old jobs still work. Defaults to fail. |
 | Fail on missing fonts | In `HandleStdoutWarning`, a "missing fonts" warning fails the task when `FailOnMissingFonts=true`. Otherwise the warning is ignored. |
 | `.*Unable to Render:.*` -> error | aerender's "Unable to Render" now fails the task. |
+| "After Effects has encountered a failure" / "GPU is out of memory" -> error | aerender stops on a GPU failure but still exits 0 with "Finished composition", leaving a truncated output. Registered above the PROGRESS handlers because the message is on a PROGRESS: line. |
 | `.*License needs activation.*` -> info | Logged as info. Registered before the generic `.*Error:.*` handler, so it wins on that line. |
 | `.options` reworked | Shows the BGSTR keys (MFR, FailOn*) in Modify Job Properties. |
 | `.param` trimmed to AE 2022-2026 | Add the next AE year here (`RenderExecutable27_0`) when it ships. |
