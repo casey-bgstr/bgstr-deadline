@@ -4,7 +4,8 @@ The After Effects render pipeline for BGSTR's Thinkbox Deadline farm: the submit
 use inside AE, the customized Deadline plugins that render and encode, the event plugins that
 watch over jobs, and the Monitor tools that support it all.
 
-`main` is always exactly what the farm is running. How to change, deploy and roll back:
+`main` is the current code; `custom\DEPLOYED.txt` in the Deadline repository names the
+commit the farm runs. How to change, deploy and roll back:
 [docs/WORKFLOW.md](docs/WORKFLOW.md).
 
 ## How a render flows through the system
@@ -41,8 +42,8 @@ before renaming or changing the meaning of any job or plugin info key.
 
 ## Components
 
-Hero components are marked **(hero)**: they carry every delivery, so changes go through a
-branch and a farm test before they reach `main`.
+Hero components are marked **(hero)**: they carry every delivery, so changes get a farm test before
+they are deployed (big changes may use a branch).
 
 | Component | Where | What it does |
 |---|---|---|

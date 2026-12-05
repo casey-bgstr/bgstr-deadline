@@ -1,6 +1,7 @@
 # Workflow: changing, deploying and rolling back
 
-`main` is always what the farm is running. Work happens in your local clone
+`main` is the current code; `custom\DEPLOYED.txt` in the Deadline repository names the
+commit the farm runs. Work happens in your local clone
 (`C:\Users\casey\Documents\GitHub\bgstr-deadline`), never directly on the farm or the NAS.
 
 ## Words you'll see

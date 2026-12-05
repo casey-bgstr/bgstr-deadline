@@ -7,7 +7,8 @@ the README and CLAUDE.md (if any) in the folder you are working in.
 
 The production After Effects render pipeline for BGSTR's Deadline 10.1.23.6 farm. Artists
 deliver end-of-day client work through it, so a broken commit costs real deliveries.
-`main` is what the farm runs. See README.md for the system map and docs/job-keys.md for the
+`main` is the current code; the farm runs what was last deployed from it (`custom\DEPLOYED.txt`
+in the Deadline repository names the commit). See README.md for the system map and docs/job-keys.md for the
 contract between the submitter and everything that reads its jobs. docs/OPEN_ISSUES.md is the
 running list of planned work and known issues: read it at the start of a session.
 
@@ -33,8 +34,12 @@ running list of planned work and known issues: read it at the start of a session
    behavior changes, and add a line to CHANGELOG.md for anything that reaches the farm. The submitter, AfterEffects
    and FFmpeg folders also keep their own CHANGELOG.md (what changed and why, per version):
    read it before changing that component and add an entry with every change.
-9. **Commits:** one logical change per commit, message says why
-   (`FrameCheck: skip movie outputs`), on a branch, merged to main only after a test.
+9. **Commits go straight to `main`:** one logical change per commit, message says why
+   (`FrameCheck: skip movie outputs`). No branch or pull request by default. A big change,
+   especially to the submitter or the AfterEffects plugin, may warrant a branch: ask Casey
+   first. Doc-only edits never need a branch or a CHANGELOG entry.
+10. **Deploying always needs Casey's explicit OK**, every time. Committing to `main` does not
+    deploy anything.
 
 ## Reference docs
 
@@ -103,6 +108,10 @@ The Deadline docs are 10.4; the farm is 10.1.23.6, so the stock code at tag `sto
 - ScriptUI: setting `.text` from code does not fire `onChange`; `alignChildren: ["fill", ...]`
   stretches without limit unless a `maximumSize` is set; touching listbox items while it is
   being populated can silently break later additions.
+- ScriptUI text colour: set `el.graphics.foregroundColor = el.graphics.newPen(...)` and never
+  touch `onDraw` (overriding it means drawing the text yourself). After building a panel call
+  `layout.layout(true)` and `layout.resize()`, and set `onResizing`/`onResize` to
+  `this.layout.resize()`. UI control names use type prefixes: `btn`, `cb`, `dd`, `et`, `st`.
 - `OnSlaveIdle` fires on every idle poll (~3 s). Worker-event plugins need their own throttle.
 - Floating-licensed plugins (e.g. RSMB via RLM) red-X on macOS workers because the Worker
   runs as a launchd daemon without the login session's `RLM_LICENSE`. Fix by making the
@@ -112,7 +121,7 @@ The Deadline docs are 10.4; the farm is 10.1.23.6, so the stock code at tag `sto
 
 - Submitter: run from your clone in AE (File > Scripts > Run Script File) against a small test
   project. Submit with "Submit suspended" ticked if you only need to inspect the jobs.
-- Farm plugins and events: deploy from a branch only with `deploy.ps1 -Force` to a quiet
+- Farm plugins and events (deploy only with Casey's OK): `deploy.ps1 -Force` at a quiet
   time, or test against a copy using `-DeadlineRepo`. Read the task log of a real job.
 - Monitor scripts: restart the Monitor after deploying (scripts load at startup), then check
   the log file the script writes in the temp folder.

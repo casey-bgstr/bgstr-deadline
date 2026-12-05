@@ -11,11 +11,11 @@ submitter.
 - ES3 ExtendScript only (see root CLAUDE.md). It runs inside AE 2026 on Windows and macOS.
 - Surgical edits. Keep the section divider comments and the existing layout. (The dividers
   use box-drawing characters, e.g. `// <box chars> Module state`; search by the section name.)
-- Bump `SCRIPT_VERSION` and add a one-line note to the version history in the file header for
-  every release. Tag the release commit `submitter-vX.YY.ZZ`.
+- Bump `SCRIPT_VERSION` and add an entry to CHANGELOG.md in this folder for every release
+  (the file header only points there). Tag the release commit `submitter-vX.YY.ZZ`.
 - Never slow the submit path. No per-job `callDeadlineCommand`, `system.callSystem`, file
   dialogs or Deadline queries inside the per-item loops. Today a submit is: one
-  `-pools`/`-getmaximumpriority` on first use, one batch call for renders, one for encodes.
+  `-getmaximumpriority` on first use, one batch call for renders, one for encodes.
 - Errors on the submit path: hard stops use `alert()`; progress and results go to the status
   line via `setStatus(msg, state)` with states idle / running / success / error.
 
@@ -30,7 +30,7 @@ it the submitter opens as a floating window instead of docking.
 
 | Section / function | Purpose |
 |---|---|
-| Header comment | Version history (newest at the bottom). |
+| Header comment | Pointer to CHANGELOG.md; `SCRIPT_VERSION` is the current build. |
 | Module state section | `SCRIPT_VERSION`, `DEFAULT_TASK_COUNT = 10`, connection flags, `reloadBusy` double-click guard. |
 | Utilities section | `parseBool`, `clampValue`, `trimIllegalChars`, `IsMovieFormat`, `cleanOutputPath`, `resolveDirTokens`, `parseAllJobIds`, `countSuccesses`, `writeBatchArgsFile`, `getProjectDept`, `bracketsToFfmpegPattern`, `getDeadlineExePath`, `validateDeadlineExe`. |
 | deadlinecommand section | `callDeadlineCommand(args, removeNewLines)`: wraps `system.callSystem`, strips known Mac/Qt noise, throws if the exe was not found. |
@@ -56,7 +56,7 @@ it the submitter opens as a floating window instead of docking.
 
 1. Guards: project open and saved, something QUEUED, comp name checks, local-path warnings,
    missing encode folders. Then `app.project.save()`.
-2. Lazy connect on first submit: `-pools`, `-getmaximumpriority`.
+2. Lazy connect on first submit: `-getmaximumpriority`.
 3. If "Scan on submission": `checkPlugins(true)`. It runs **before** `detectTaskCount()` so an
    updated machine list also sizes the MMR task count. It **fails open**: an exception never
    blocks a submit; only the artist choosing Cancel does.
