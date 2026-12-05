@@ -16,12 +16,24 @@ How to read the history:
 - A few saves flipped the line endings, so plain `git diff` shows every line changed. Those
   commits say so; use `git diff --ignore-cr-at-eol` (or `-w`).
 
-## Unreleased
+## Unreleased: v1.99.07
 
+- **ExtraInfo1 lists the queued items' effects, by real name.** It used to walk every comp
+  in the project (unqueued comps included) and dedupe by the layer's effect name, so renamed
+  or numbered instances ("Glow 2") showed as separate plugins. It now reuses
+  `collectEffects()` from the effects check: queued items and their precomps, deduped by
+  match name, listed by the name in `app.effects`. Same native-prefix filter and 900-char cap.
+- **`app.effects` read once per AE session.** `collectEffects()` caches the
+  matchName -> name list, so the scan and ExtraInfo1 don't both pay for the slow
+  enumeration. An effect installed mid-session shows its layer name until AE restarts.
+- **First submit no longer queries pools.** The lazy connect ran `deadlinecommand -pools`
+  and stored the result in `poolList`, which nothing reads (pools are fixed: `ae`,
+  `ffmpeg`, `notch`). One fewer process spawn per AE session. `-getmaximumpriority` still
+  runs and still serves as the connection check.
 - **Header version notes removed.** The partial, partly wrong version list at the top of the
   .jsx is replaced by a pointer to this file; the stray v1.4 note under `SCRIPT_NAME` is
   gone. The header no longer claims "no custom plugin required" (see "Header note
-  corrections"). Comments only; no code or job key changes, so no version bump.
+  corrections"). Comments only.
 
 ## Current: v1.99.06 (2026-12-04)
 
